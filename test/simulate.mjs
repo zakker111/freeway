@@ -7,6 +7,8 @@
 //   4. quota passthrough works
 //   5. a 429 on the first model falls back to the second and still streams
 //   6. when every model rate-limits, the app reports it and stops
+//   7. a provider 429 with retry-after cools the model for exactly that delay
+//      and leaves it out of the next chain
 
 import http from 'node:http';
 import { spawn } from 'node:child_process';
@@ -625,6 +627,21 @@ const mock = http.createServer(async (req, res) => {
       return;
     }
 
+    // The provider names its own cooldown: alpha 429s with a retry-after
+    // header while beta keeps streaming, so the failure must cool alpha for
+    // exactly the provider's delay instead of the 60s fallback.
+    if (mode === 'retry-after' && chain[0] === 'mock/alpha-free') {
+      res.writeHead(429, { 'content-type': 'application/json', 'retry-after': '2' });
+      res.end(JSON.stringify({
+        error: {
+          code: 429,
+          message: 'Alpha is rate limited right now',
+          metadata: { limit_source: 'openrouter_rate_limit' },
+        },
+      }));
+      return;
+    }
+
     if (chain[0] === 'mock/alpha-free') {
       res.writeHead(429, { 'content-type': 'application/json' });
       res.end(JSON.stringify({
@@ -889,6 +906,65 @@ async function main() {
 
       const config = await (await get(`${base}/api/config`)).json();
       assert.deepEqual(config.skipped, [], 'New Chat did not clear the failure memory');
+    });
+
+    await check('a provider retry-after cools the model out of the next chain', async () => {
+      mode = 'retry-after';
+      chatCalls = [];
+      const headers = { 'content-type': 'application/json', 'x-app-token': token };
+      const first = await fetch(`${base}/api/chat`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ messages: [{ role: 'user', content: 'say hello' }] }),
+      });
+      const firstEvents = collectSse(await first.text());
+      assert.ok(firstEvents.some((e) => e.type === 'retry'), 'no retry event emitted');
+      assert.equal(
+        firstEvents
+          .filter((e) => e.type === 'delta')
+          .map((e) => e.text)
+          .join(''),
+        'Hello from mock/beta-free!',
+      );
+
+      const status = await (await get(`${base}/api/status`)).json();
+      const entry = status.cooling.find((item) => item.model === 'mock/alpha-free');
+      assert.ok(entry, 'alpha is not cooling after its provider 429');
+      assert.equal(
+        Date.parse(entry.until) - Date.parse(entry.at),
+        2000,
+        'the cooldown is not the provider retry-after of 2s',
+      );
+      assert.ok(
+        entry.retryAfterMs > 0 && entry.retryAfterMs <= 2000,
+        'retryAfterMs is not counting down the provider delay',
+      );
+
+      chatCalls = [];
+      const second = await fetch(`${base}/api/chat`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ messages: [{ role: 'user', content: 'say hello again' }] }),
+      });
+      const meta = collectSse(await second.text()).find((e) => e.type === 'meta');
+      assert.equal(
+        meta.chain.includes('mock/alpha-free'),
+        false,
+        'alpha was tried again while its provider cooldown was still running',
+      );
+      assert.ok(meta.skipped.includes('mock/alpha-free'), 'meta.skipped did not explain the skip');
+      assert.ok(chatCalls.length > 0, 'no upstream calls were recorded');
+      for (const call of chatCalls) {
+        const firstChoice = Array.isArray(call.models) && call.models.length ? call.models[0] : call.model;
+        assert.equal(firstChoice === 'mock/alpha-free', false, 'alpha was called upstream while cooling');
+      }
+
+      const reset = await fetch(`${base}/api/session/reset`, {
+        method: 'POST',
+        headers: { 'x-app-token': token },
+      });
+      assert.equal(reset.status, 200);
+      mode = 'fallback';
     });
 
     await check('a chat turn and its files share one managed workspace', async () => {
