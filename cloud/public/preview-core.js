@@ -1073,7 +1073,7 @@
       '<div class="preview-failure" data-code="' +
       escapeAttr(error.code) +
       '" style="border:1px solid var(--line-2,#3a424e);border-radius:10px;padding:16px 18px;background:var(--bg-2,#191d22);color:var(--fg,#edf0f3);line-height:1.5">' +
-      '<div style="font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted,#9aa4b2);margin-bottom:6px">' +
+      '<div style="font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted,#9aa4b2);margin-bottom:6px">' +
       escapeHtml(error.code) +
       '</div>' +
       '<strong style="display:block;font-size:16px;margin-bottom:6px">' +

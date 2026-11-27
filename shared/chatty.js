@@ -234,8 +234,8 @@
       tip: 'Model opens the free model list. Each entry shows its context and strengths; Ctrl + M opens it too. Everything in this list is free.',
     },
     {
-      selectors: ['#quota', '#keyBtn'],
-      tip: 'Quota shows today’s free usage. Key opens provider keys and limits. Keys stay in this app or browser and are never put in the chat.',
+      selectors: ['#quota'],
+      tip: 'Quota shows today’s free usage and opens provider keys and limits. Keys stay in this app or browser and are never put in the chat.',
     },
     {
       selectors: ['#settingsBtn'],
@@ -605,7 +605,7 @@
     }
     .chatty-settings-note__head strong {
       color: var(--accent, #f0f0f0);
-      font-size: 11px;
+      font-size: 12px;
       letter-spacing: .06em;
       text-transform: uppercase;
     }
