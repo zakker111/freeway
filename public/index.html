@@ -5810,27 +5810,15 @@
       }
 
       // A 403 can also mean the request itself was refused while the token is
-      // still good (a proxy blocking writes). Reloading on those turns every
-      // background save into a reload loop, so only the 403 the server marks
-      // with code "app_token_stale" reloads — decided from this response's
-      // own body, with no verification round-trip.
-      async function handleForbidden(response) {
-        let stale = false;
-        try {
-          const signal = await response.json();
-          stale = signal != null && signal.code === "app_token_stale";
-        } catch {
-          // No machine-readable signal (a proxy error page, an empty body):
-          // the token was not proven dead, so do not reload.
-        }
-        if (stale) {
+      // still good (a proxy blocking writes). Only the 403 the server marks
+      // with code "app_token_stale" reloads. Anything without the code — a
+      // refused request, a proxy error page — never reloads.
+      function forbiddenError(body) {
+        if (body?.code === "app_token_stale") {
           retryWithFreshToken();
-          throw Object.assign(new Error("The app restarted. Reloading…"), { status: 403 });
+          return new Error("The app restarted. Reloading…");
         }
-        throw Object.assign(
-          new Error("The server refused the request (HTTP 403). The token still works, so the page did not reload."),
-          { status: 403 },
-        );
+        return new Error("The server refused the request (HTTP 403). The token still works, so the page did not reload.");
       }
 
       async function api(path, options = {}) {
@@ -5849,16 +5837,15 @@
             ...(options.headers || {}),
           },
         });
-        if (response.status === 403) {
-          // The body is read again below, so the signal check gets a clone.
-          await handleForbidden(response.clone());
-        }
         const text = await response.text();
         let body = {};
         try {
           body = text ? JSON.parse(text) : {};
         } catch {
           body = { error: text };
+        }
+        if (response.status === 403) {
+          throw Object.assign(forbiddenError(body), { status: 403 });
         }
         if (!response.ok) {
           throw Object.assign(new Error(body.error || `HTTP ${response.status}`), {
@@ -6569,8 +6556,8 @@
           });
 
           if (response.status === 403) {
-            // The body is streamed below, so the signal check gets a clone.
-            await handleForbidden(response.clone());
+            const body = await response.json().catch(() => ({}));
+            throw Object.assign(forbiddenError(body), { status: 403 });
           }
 
           if (!response.ok) {

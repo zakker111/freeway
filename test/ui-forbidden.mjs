@@ -3,15 +3,12 @@
 //
 //   CHROME_BIN=/path/to/chrome npm run test:forbidden
 //
-// handleForbidden reloads only when the 403 itself carries the server's
-// stale-token signal (code "app_token_stale"): no verification round-trip,
-// so GET /api/config being public can never mask a restart again. This
-// boots the real app, stubs fetch in the page, and proves both directions:
-//   1. every token-gated route 403s with the signal while /api/config
-//      stays 200 → the page reloads exactly once, with no second request,
-//      and comes back healthy;
-//   2. only a write is refused with a codeless 403 while the token still
-//      works → a plain error surfaces and the page never reloads.
+// The page reloads only when the 403 itself carries code "app_token_stale".
+// This boots the real app, stubs fetch in the page, and proves both
+// directions:
+//   1. gated routes 403 with the signal → exactly one reload, no second
+//      request, and the page comes back healthy;
+//   2. only a write is refused with a codeless 403 → a plain error, no reload.
 // It skips (exit 0) when Chrome is not installed.
 
 import assert from 'node:assert/strict';
@@ -200,8 +197,8 @@ async function main() {
       })()`);
       assert.match(message, /restarted.*Reloading/, `a dead token did not take the restart path: ${message}`);
 
-      // The reload fires ~120ms after the probe; the rebooted page talks to
-      // the real backend again because the mode flag does not survive it.
+      // The mode flag does not survive the reload, so the rebooted page talks
+      // to the real backend again.
       await waitFor('document.readyState === "complete" && typeof api === "function"');
       await sleep(2500);
       const after = await unloads();
@@ -219,10 +216,9 @@ async function main() {
       // The page is alive on the same token: a plain read works.
       assert.equal(await evaluate(`(async () => { await api("/api/threads"); return 'ok'; })()`), 'ok');
 
-      // The decision came from the 403 body's own signal, so there is no
-      // second round-trip: between the trigger and the unload the only GET
-      // is the trigger itself, and the public route is never touched. A
-      // regression that drops the signal fails here with no reload.
+      // One round-trip: between the trigger and the unload the only GET is
+      // the trigger itself. A regression that drops the signal fails here
+      // with no reload.
       const t0 = await evaluate(`window.__t0 || 0`);
       const windowed = (await requestLog()).filter((entry) => entry.t >= t0 && entry.t <= after[0]);
       const threadGets = windowed.filter((entry) => entry.method === 'GET' && entry.path === '/api/threads');
@@ -254,8 +250,7 @@ async function main() {
         'a refused write armed the reload guard',
       );
       assert.doesNotMatch(await statusText(), /Reconnecting|out of date/, 'a refused write reported a stale tab');
-      // The error came from the signal's absence, not from a probe: the
-      // refused PUT is there, and no second request of any kind follows it.
+      // The refused PUT is there, and no second request of any kind follows.
       const t0 = await evaluate(`window.__t0 || 0`);
       const windowed = (await requestLog()).filter((entry) => entry.t >= t0);
       assert.ok(
