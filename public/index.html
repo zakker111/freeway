@@ -3178,6 +3178,9 @@
         try {
           const result = await api(`/api/threads/${encodeURIComponent(job.id)}`, {
             method: "PUT",
+            // A background save retries on the next change; it must never
+            // reload the page when a proxy refuses the write.
+            reloadOnForbidden: false,
             body: JSON.stringify({
               title: job.title,
               messages: job.messages,
@@ -5809,25 +5812,64 @@
         return true;
       }
 
+      // A 403 can also mean the request itself was refused while the token is
+      // still good (a proxy blocking writes, a narrowed permission). Reloading
+      // on those turns every background save into a reload loop, so only
+      // reload when a fresh read proves the token itself is dead.
+      async function tokenLooksStale() {
+        try {
+          const probe = await fetch("/api/config", {
+            headers: { "x-app-token": APP_TOKEN },
+            signal:
+              typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+                ? AbortSignal.timeout(10_000)
+                : undefined,
+          });
+          return probe.status === 403;
+        } catch {
+          // The server is unreachable, not restarted: reloading cannot help.
+          return false;
+        }
+      }
+
+      function refusedError() {
+        return Object.assign(
+          new Error("The server refused the request (HTTP 403). The token still works, so the page did not reload."),
+          { status: 403 },
+        );
+      }
+
+      async function handleForbidden() {
+        if (await tokenLooksStale()) {
+          retryWithFreshToken();
+          throw Object.assign(new Error("The app restarted. Reloading…"), { status: 403 });
+        }
+        throw refusedError();
+      }
+
       async function api(path, options = {}) {
+        const { reloadOnForbidden = true, ...fetchOptions } = options;
         const response = await fetch(path, {
-          ...options,
+          ...fetchOptions,
           // A stalled connection must fail in half a minute rather than hang for ever.
           // Older browsers have no AbortSignal.timeout, so fall back to no signal.
           signal:
-            options.signal ??
+            fetchOptions.signal ??
             (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
               ? AbortSignal.timeout(30_000)
               : undefined),
           headers: {
             "content-type": "application/json",
             "x-app-token": APP_TOKEN,
-            ...(options.headers || {}),
+            ...(fetchOptions.headers || {}),
           },
         });
         if (response.status === 403) {
-          retryWithFreshToken();
-          throw Object.assign(new Error("The app restarted. Reloading…"), { status: 403 });
+          // Background saves retry on the next change and must never reload
+          // the page: a genuine restart is picked up by the next foreground
+          // request instead.
+          if (!reloadOnForbidden) throw refusedError();
+          await handleForbidden();
         }
         const text = await response.text();
         let body = {};
@@ -6545,8 +6587,7 @@
           });
 
           if (response.status === 403) {
-            retryWithFreshToken();
-            throw new Error("The app restarted. Reloading…");
+            await handleForbidden();
           }
 
           if (!response.ok) {
