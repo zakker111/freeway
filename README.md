@@ -595,6 +595,7 @@ not part of the system prompt: with it off, the model cannot tell these tools ex
 | `test/cli.mjs` | tests the flags and the single-file build |
 | `test/ui-preview.mjs` | real Chromium check for preview cards and frame visibility |
 | `test/ui-cooldown.mjs` | real Chromium check for cooldown countdowns and one-resend behavior on both editions |
+| `test/ui-forbidden.mjs` | real Chromium check that a 403 reloads only when the token itself is dead |
 | `test/ui-chatty.mjs` | real Chromium check for Chatty's first-run control-board tour, Cat school, Settings switch, reduced motion and phone/landscape layouts |
 
 ## Commands
@@ -607,6 +608,7 @@ npm run simulate     # mock upstream + real app: retries, tools, errors
 npm run test:cli     # flags, flag precedence, the single-file build
 npm run test:ui      # real browser check; set CHROME_BIN
 npm run test:chatty  # Chatty first-run tour, tutor, switch, reduced motion and responsive layouts; set CHROME_BIN
+npm run test:forbidden  # 403s reload once on a dead token and never on a refused request; set CHROME_BIN
 node cloud/build.mjs && node cloud/test.mjs  # cloud Worker suite
 npm run build:single # regenerate freeway.mjs
 ```

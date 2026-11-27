@@ -1054,6 +1054,11 @@ async function main() {
         body: JSON.stringify({ messages: [{ role: 'user', content: 'foreign' }] }),
       });
       assert.equal(foreign.status, 403);
+      assert.equal(
+        (await foreign.json()).code,
+        undefined,
+        'a refused request must not carry the stale-token signal',
+      );
 
       const same = await fetch(url, {
         method: 'PUT',
@@ -1071,6 +1076,11 @@ async function main() {
     try {
       const response = await fetch(`${app.base}/api/key`);
       assert.equal(response.status, 403);
+      assert.equal(
+        (await response.json()).code,
+        'app_token_stale',
+        'a dead token must carry the machine-readable stale-token signal',
+      );
     } finally {
       await stopApp(app);
     }

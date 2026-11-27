@@ -2160,7 +2160,10 @@ function decodeId(value) {
 
 function requireToken(req, res) {
   if (req.headers['x-app-token'] !== APP_TOKEN) {
-    sendJson(res, 403, { error: 'Missing or invalid app token.' });
+    // The code is the machine-readable half of the 403 policy: the page
+    // reloads on this 403 without a verification round-trip, while a 403
+    // without the code (a refused request, a proxy block) never reloads.
+    sendJson(res, 403, { error: 'Missing or invalid app token.', code: 'app_token_stale' });
     return false;
   }
   return true;

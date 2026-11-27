@@ -5811,23 +5811,17 @@
 
       // A 403 can also mean the request itself was refused while the token is
       // still good (a proxy blocking writes). Reloading on those turns every
-      // background save into a reload loop, so verify the token with a fresh
-      // read first and only reload when the token itself is dead. The probe
-      // reads /api/threads, not /api/config: config is public on purpose
-      // (boot needs it) and always answers 200.
-      async function handleForbidden() {
+      // background save into a reload loop, so only the 403 the server marks
+      // with code "app_token_stale" reloads — decided from this response's
+      // own body, with no verification round-trip.
+      async function handleForbidden(response) {
         let stale = false;
         try {
-          const probe = await fetch("/api/threads", {
-            headers: { "x-app-token": APP_TOKEN },
-            signal:
-              typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
-                ? AbortSignal.timeout(10_000)
-                : undefined,
-          });
-          stale = probe.status === 403;
+          const signal = await response.json();
+          stale = signal != null && signal.code === "app_token_stale";
         } catch {
-          // The server is unreachable, not restarted: reloading cannot help.
+          // No machine-readable signal (a proxy error page, an empty body):
+          // the token was not proven dead, so do not reload.
         }
         if (stale) {
           retryWithFreshToken();
@@ -5856,7 +5850,8 @@
           },
         });
         if (response.status === 403) {
-          await handleForbidden();
+          // The body is read again below, so the signal check gets a clone.
+          await handleForbidden(response.clone());
         }
         const text = await response.text();
         let body = {};
@@ -6574,7 +6569,8 @@
           });
 
           if (response.status === 403) {
-            await handleForbidden();
+            // The body is streamed below, so the signal check gets a clone.
+            await handleForbidden(response.clone());
           }
 
           if (!response.ok) {

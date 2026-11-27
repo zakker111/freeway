@@ -111,6 +111,14 @@ jobs:
           CHROME_BIN: /usr/bin/google-chrome
         run: npm run test:desktop-390
 
+      - name: Browser forbidden probe regression
+        # handleForbidden must verify the token on a token-gated route before
+        # reloading: a dead token reloads exactly once, a merely refused
+        # request surfaces an error and never reloads.
+        env:
+          CHROME_BIN: /usr/bin/google-chrome
+        run: npm run test:forbidden
+
       - name: Browser store warning regression
         # A damaged threads.json and threads-archive.json must be explained in the
         # sidebar, and Dismiss must clear the banner for good. The store and CLI
