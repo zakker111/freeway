@@ -5816,9 +5816,12 @@
       // still good (a proxy blocking writes, a narrowed permission). Reloading
       // on those turns every background save into a reload loop, so only
       // reload when a fresh read proves the token itself is dead.
+      // The probe must hit a route that actually checks the token: GET
+      // /api/config is public on purpose (boot needs it) and always answers
+      // 200, which would make a real restart look like a refused request.
       async function tokenLooksStale() {
         try {
-          const probe = await fetch("/api/config", {
+          const probe = await fetch("/api/threads", {
             headers: { "x-app-token": APP_TOKEN },
             signal:
               typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
