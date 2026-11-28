@@ -959,6 +959,29 @@ async function main() {
         assert.equal(firstChoice === 'mock/alpha-free', false, 'alpha was called upstream while cooling');
       }
 
+      // The cooldown is a timer, not a ban: past the provider's 2s delay the
+      // model must become a candidate again (and 429 once more here, because
+      // the mock still rate-limits alpha in this mode).
+      await new Promise((resolve) => setTimeout(resolve, 2500));
+      chatCalls = [];
+      const third = await fetch(`${base}/api/chat`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ messages: [{ role: 'user', content: 'say hello a third time' }] }),
+      });
+      const thirdText = collectSse(await third.text())
+        .filter((e) => e.type === 'delta')
+        .map((e) => e.text)
+        .join('');
+      assert.equal(thirdText, 'Hello from mock/beta-free!', 'the turn after the cooldown expired did not stream');
+      assert.ok(
+        chatCalls.some((call) => {
+          const firstChoice = Array.isArray(call.models) && call.models.length ? call.models[0] : call.model;
+          return firstChoice === 'mock/alpha-free';
+        }),
+        'alpha was not tried again after its cooldown expired',
+      );
+
       const reset = await fetch(`${base}/api/session/reset`, {
         method: 'POST',
         headers: { 'x-app-token': token },

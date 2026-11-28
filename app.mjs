@@ -395,7 +395,16 @@ function coolDown(model, reason, retryAfterMs = null) {
 }
 
 function coolingIds() {
-  return [...cooling.keys()];
+  // A cooldown is a timer, not a ban: entries whose delay has run out no
+  // longer count, so the model is a candidate again without New Chat.
+  // Expired entries stay in the map until New Chat clears it — at most one
+  // per model, so the dead weight is bounded and tiny.
+  const now = Date.now();
+  const ids = [];
+  for (const [id, item] of cooling) {
+    if (item.until > now) ids.push(id);
+  }
+  return ids;
 }
 
 function resetCooling() {
