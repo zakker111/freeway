@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 // Keep both pages on the one shared preview core before inlining the desktop page.
 import './sync-preview.mjs';
-import { assertClassic, stripExports } from '../lib/strip-esm.mjs';
+import { toClassic } from '../lib/strip-esm.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
 // Git checkouts on Windows can be CRLF. Normalize once so import stripping and
@@ -30,8 +30,7 @@ function stripModule(source, label) {
     if (!specifier.startsWith('.')) imports.push(line.trim());
     return '';
   });
-  code = stripExports(code);
-  assertClassic(code, label);
+  code = toClassic(code, label);
 
   return { code: code.trim(), imports };
 }
