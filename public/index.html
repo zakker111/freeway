@@ -2059,6 +2059,10 @@ globalThis.FreewayCooling = {
           grid-template-areas: "side brand" "models models" "actions actions";
         }
         .bar-actions { justify-self: stretch; justify-content: space-between; }
+        /* The quota pill's full text ("OpenRouter · free plan") is wider than
+           the actions row leaves it: the row's buttons cannot shrink, so the
+           pill must, or Quit is pushed 36px past a 390px viewport. */
+        .bar-actions #quota { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
       }
 
       @media (max-width: 900px) {
