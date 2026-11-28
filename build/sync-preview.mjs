@@ -5,6 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { PREVIEW_BRIDGE_SOURCE } from '../lib/preview-bridge.mjs';
+import { assertClassic, stripExports } from './strip-esm.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
 const core = fs.readFileSync(path.join(root, 'shared', 'preview.js'), 'utf8');
@@ -21,10 +22,8 @@ if (cooling.includes('</script')) throw new Error('shared/cooling.js contains a 
 // export keywords stripped. Leftover import/export syntax fails here instead
 // of as a broken page; lib/pages.test.mjs re-parses every inline script,
 // which keeps this transform honest.
-const coolingClassic = cooling.replace(/^export\s+/gm, '');
-if (/^\s*(import|export)\s/m.test(coolingClassic)) {
-  throw new Error('shared/cooling.js: could not strip to a classic script');
-}
+const coolingClassic = stripExports(cooling);
+assertClassic(coolingClassic, 'shared/cooling.js');
 
 // The standalone cloud preview page cannot borrow the app's inline core, so the
 // same shared source ships as its own script and is loaded before the viewer.
