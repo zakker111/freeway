@@ -15,6 +15,19 @@ if (PREVIEW_BRIDGE_SOURCE.includes('</script')) {
 const bridgeJson = JSON.stringify(PREVIEW_BRIDGE_SOURCE).replace(/</g, () => '\\u003c');
 const chatty = fs.readFileSync(path.join(root, 'shared', 'chatty.js'), 'utf8');
 if (chatty.includes('</script')) throw new Error('shared/chatty.js contains a literal </script>');
+const cooling = fs.readFileSync(path.join(root, 'shared', 'cooling.js'), 'utf8');
+if (cooling.includes('</script')) throw new Error('shared/cooling.js contains a literal </script>');
+// The pages inline classic scripts, so the shared ESM source ships with its
+// export keywords stripped. Leftover import/export syntax fails here instead
+// of as a broken page; lib/pages.test.mjs re-parses every inline script,
+// which keeps this transform honest.
+const coolingClassic = cooling
+  .replace(/^export\s+default\s+/gm, 'const __default = ')
+  .replace(/^export\s*\{[^}]*\};?\s*$/gm, '')
+  .replace(/^export\s+/gm, '');
+if (/^\s*(import|export)\s/m.test(coolingClassic)) {
+  throw new Error('shared/cooling.js: could not strip to a classic script');
+}
 
 // The standalone cloud preview page cannot borrow the app's inline core, so the
 // same shared source ships as its own script and is loaded before the viewer.
@@ -32,9 +45,11 @@ for (const relative of ['public/index.html', 'cloud/public/index.html']) {
   const coreMarker = /<script id="preview-core">[\s\S]*?<\/script>/;
   const bridgeMarker = /<script type="application\/json" id="preview-bridge">[\s\S]*?<\/script>/;
   const chattyMarker = /<script id="chatty-core">[^]*?<[/]script>/;
+  const coolingMarker = /<script id="cooling-core"[^>]*>[\s\S]*?<\/script>/;
   if (!coreMarker.test(page)) throw new Error(`${relative}: missing <script id="preview-core">`);
   if (!bridgeMarker.test(page)) throw new Error(`${relative}: missing <script id="preview-bridge">`);
   if (!chattyMarker.test(page)) throw new Error(`${relative}: missing <script id="chatty-core">`);
+  if (!coolingMarker.test(page)) throw new Error(`${relative}: missing <script id="cooling-core">`);
   // A function replacer is required: `$'` and other dollar sequences inside
   // the core would otherwise be interpreted as replacement patterns.
   const next = page
@@ -43,7 +58,8 @@ for (const relative of ['public/index.html', 'cloud/public/index.html']) {
       bridgeMarker,
       () => `<script type="application/json" id="preview-bridge">${bridgeJson}</script>`,
     )
-    .replace(chattyMarker, () => `<script id="chatty-core">\n${chatty}\n</script>`);
+    .replace(chattyMarker, () => `<script id="chatty-core">\n${chatty}\n</script>`)
+    .replace(coolingMarker, () => `<script id="cooling-core">\n${coolingClassic}\n</script>`);
   fs.writeFileSync(file, next);
   console.log(`synced preview core + bridge + Chatty into ${relative}`);
 }

@@ -87,6 +87,7 @@ const commandsMod = stripModule(read('lib/commands.mjs'), 'lib/commands.mjs');
 const processesMod = stripModule(read('lib/processes.mjs'), 'lib/processes.mjs');
 const statusMod = stripModule(read('lib/status.mjs'), 'lib/status.mjs');
 const providersMod = stripModule(read('lib/providers.mjs'), 'lib/providers.mjs');
+const coolingMod = stripModule(read('shared/cooling.js'), 'shared/cooling.js');
 const app = stripModule(read('app.mjs'), 'app.mjs');
 
 collectNames(models.code, 'lib/models.mjs');
@@ -122,6 +123,7 @@ collectNames(commandsMod.code, 'lib/commands.mjs');
 collectNames(processesMod.code, 'lib/processes.mjs');
 collectNames(statusMod.code, 'lib/status.mjs');
 collectNames(providersMod.code, 'lib/providers.mjs');
+collectNames(coolingMod.code, 'shared/cooling.js');
 collectNames(app.code, 'app.mjs');
 
 const start = app.code.indexOf('async function pageHtml() {');
@@ -208,6 +210,7 @@ const imports = mergeImports([
     ...processesMod.imports,
     ...statusMod.imports,
     ...providersMod.imports,
+    ...coolingMod.imports,
     ...app.imports,
 ]);
 
@@ -354,6 +357,10 @@ ${checkpointsMod.code}
 /* ---------------------------------------------------------- lib/repair.mjs */
 
 ${repairMod.code}
+
+/* ------------------------------------------------------- shared/cooling.js */
+
+${coolingMod.code}
 
 /* ---------------------------------------------------------------- app.mjs */
 

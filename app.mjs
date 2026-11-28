@@ -11,6 +11,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { gzipSync } from 'node:zlib';
 import { filterModels, buildChain, estimateTokens, supportsParam, cleanImages, toUpstreamMessage } from './lib/models.mjs';
+import { cooldownUntil, liveIds } from './shared/cooling.js';
 import { compactMessages } from './lib/memory.mjs';
 import { TOOL_DEFINITIONS, runTool, parseTextToolCalls, postAsText } from './lib/tools.mjs';
 import {
@@ -390,21 +391,17 @@ function coolDown(model, reason, retryAfterMs = null) {
   if (!model) return;
   const now = Date.now();
   const fallback = reason === 'rate-limit' ? 60_000 : 30_000;
-  const wait = Number.isFinite(retryAfterMs) && retryAfterMs > 0 ? retryAfterMs : fallback;
-  cooling.set(model, { at: now, until: now + Math.min(wait, 15 * 60_000), reason });
+  cooling.set(model, { at: now, until: cooldownUntil(now, retryAfterMs, fallback), reason });
 }
 
 function coolingIds() {
-  // A cooldown is a timer, not a ban: entries whose delay has run out no
-  // longer count, so the model is a candidate again without New Chat.
-  // Expired entries stay in the map until New Chat clears it — at most one
-  // per model, so the dead weight is bounded and tiny.
-  const now = Date.now();
-  const ids = [];
-  for (const [id, item] of cooling) {
-    if (item.until > now) ids.push(id);
-  }
-  return ids;
+  // A cooldown is a timer, not a ban: only entries whose delay has not run
+  // out count, so the model is a candidate again without New Chat. The
+  // predicate lives in shared/cooling.js with the cloud page's copy, so a
+  // timer fix lands in both editions at once. Expired entries stay in the map
+  // until New Chat clears it — at most one per model, so the dead weight is
+  // bounded and tiny.
+  return liveIds(cooling, Date.now());
 }
 
 function resetCooling() {
