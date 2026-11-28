@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { PREVIEW_BRIDGE_SOURCE } from '../lib/preview-bridge.mjs';
-import { assertClassic, stripExports } from './strip-esm.mjs';
+import { assertClassic, stripExports } from '../lib/strip-esm.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
 const core = fs.readFileSync(path.join(root, 'shared', 'preview.js'), 'utf8');

@@ -108,7 +108,7 @@ generated, never edited by hand.
 | `cloud/public/index.html` | cloud UI: same shell, browser workspace and GitHub rail |
 | `cloud/test.mjs` | cloud Worker suite; imports the built `cloud/dist/worker.mjs` |
 | `build/bundle.mjs` | inlines libs + app + page into `freeway.mjs` |
-| `build/strip-esm.mjs` | one ESM export-strip for the bundler, the preview sync and the pages test |
+| `lib/strip-esm.mjs` | one ESM export-strip for the bundler, the preview sync and the pages test |
 | `test/cli.mjs` | flags, routes, CSP, body limits, thread conflicts |
 | `test/simulate.mjs` | mock OpenRouter upstream: fallback, tools, streaming |
 | `VERSIONS.md` | changelog and version policy |
