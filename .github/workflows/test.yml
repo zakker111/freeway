@@ -123,6 +123,13 @@ jobs:
           CHROME_BIN: /usr/bin/google-chrome
         run: npm run test:forbidden
 
+      - name: Browser fallback notice regression
+        # A fallback answer names the fallback and counts the cooldown down,
+        # then says when the preferred model is back; a direct answer stays quiet.
+        env:
+          CHROME_BIN: /usr/bin/google-chrome
+        run: npm run test:fallback-note
+
       - name: Browser store warning regression
         # A damaged threads.json and threads-archive.json must be explained in the
         # sidebar, and Dismiss must clear the banner for good. The store and CLI

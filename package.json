@@ -16,6 +16,7 @@
     "test:cooldown": "node test/ui-cooldown.mjs",
     "test:timers": "node test/timers.mjs",
     "test:forbidden": "node test/ui-forbidden.mjs",
+    "test:fallback-note": "node test/ui-fallback-note.mjs",
     "test:chatty": "node test/ui-chatty.mjs",
     "test:chatty-context": "node test/ui-chatty-context.mjs",
     "test:desktop-390": "node test/ui-desktop-390.mjs",

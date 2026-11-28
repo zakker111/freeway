@@ -2543,6 +2543,7 @@
         <span id="buildBudget" class="budget build-budget" hidden></span>
         <span id="devServers" class="budget dev-servers" hidden></span>
         <span id="nextSend" class="budget" role="status" aria-live="polite" hidden></span>
+        <span id="fallbackNote" class="budget" role="status" aria-live="polite" hidden></span>
         <span id="budget" class="budget"></span>
         <span>Enter to send · Shift+Enter newline · Ctrl+K commands · Ctrl+M models · Alt+N new chat</span>
       </div>
@@ -4861,6 +4862,55 @@
         return left > 0 ? `retry in ${Math.ceil(left / 1000)}s` : "ready";
       }
 
+      let fallbackTimer = 0;
+
+      // Composer-area cooling notice: names the model that actually answered
+      // and counts down the preferred model's cooldown, then says it is back.
+      // The countdown span carries data-until so the global 1s ticker updates
+      // it; the timeout flips the note at expiry. Cleared when the next turn
+      // starts.
+      function clearFallbackNote() {
+        if (fallbackTimer) {
+          clearTimeout(fallbackTimer);
+          fallbackTimer = 0;
+        }
+        const el = $("fallbackNote");
+        el.hidden = true;
+        el.textContent = "";
+      }
+
+      async function showFallbackNote(answered, first) {
+        clearFallbackNote();
+        const preferred =
+          first && first !== answered ? first : state.model !== answered ? state.model : null;
+        if (!preferred) return;
+        const el = $("fallbackNote");
+        const who = `Answered via ${shortModel(answered)} instead of ${shortModel(preferred)}`;
+        let until = 0;
+        try {
+          const data = await api("/api/status");
+          const entry = (data.cooling || []).find((item) => item.model === preferred);
+          until = Date.parse(entry?.until) || 0;
+        } catch {
+          // The status poll is best-effort: the static note still says what happened.
+        }
+        if (until > Date.now()) {
+          el.textContent = `${who} — ${shortModel(preferred)} cooling, `;
+          const wait = document.createElement("span");
+          wait.dataset.until = String(until);
+          wait.textContent = retryLabel(until);
+          el.appendChild(wait);
+          el.appendChild(document.createTextNode("."));
+          fallbackTimer = setTimeout(() => {
+            fallbackTimer = 0;
+            el.textContent = `${shortModel(preferred)} is back — next answer uses it.`;
+          }, until - Date.now());
+        } else {
+          el.textContent = `${who}.`;
+        }
+        el.hidden = false;
+      }
+
       async function tryCoolingModel(id) {
         if (!state.models.some((model) => model.id === id)) {
           return setStatus(`switch to the provider that offers ${shortModel(id)}`);
@@ -6527,6 +6577,7 @@
         $("sendBtn").title = "Queue another message — sent when this answer finishes";
         $("stopBtn").disabled = false;
         updateQueueBar();
+        clearFallbackNote();
         setStatus("connecting…");
 
         let answer = "";
@@ -6764,6 +6815,9 @@
                     !log.some((line) => line.includes(event.model))
                   ) {
                     log.push(`Answered by ${event.model} instead of ${chain[0]}.`);
+                  }
+                  if (event.model && (event.model !== chain[0] || event.model !== state.model)) {
+                    void showFallbackNote(event.model, chain[0]);
                   }
                   if (seen.prompt_tokens) bits.push(`${seen.prompt_tokens} in`);
                   if (seen.completion_tokens) bits.push(`${seen.completion_tokens} out`);
