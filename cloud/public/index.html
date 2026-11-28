@@ -2615,6 +2615,7 @@ globalThis.FreewayCooling = {
       <div class="hint">
         <span id="nextSend" class="budget" role="status" aria-live="polite" hidden></span>
         <button id="whyBtn" class="mini" type="button" aria-haspopup="dialog" hidden>Why?</button>
+        <span id="fallbackNote" class="budget" role="status" aria-live="polite" hidden></span>
         <span id="hintText">Free models only.</span>
         <span>·</span>
         <span id="counter">0 messages</span>
@@ -2845,6 +2846,9 @@ globalThis.FreewayCooling = {
         quotaAt: 0,
         perModel: {},
         cooling: {},
+        // The model a cooling skip stood in for this turn; the fallback
+        // notice reads it on success, then clears it.
+        skippedModel: '',
         attachment: null,
         sendGateUntil: 0,
         queue: STORED_QUEUE,
@@ -3625,6 +3629,7 @@ globalThis.FreewayCooling = {
         addActions(userNode.wrap, state.messages.length - 1, 'user');
 
         state.busy = true;
+        clearFallbackNote();
         // Send stays live: a press during an answer holds the message (type-ahead).
         $('stop').disabled = false;
         state.stopRequested = false;
@@ -3654,6 +3659,8 @@ globalThis.FreewayCooling = {
           let answeredBy = '';
           let fallbackFrom = '';
           let retriedFrom = '';
+          let fallbackAnswerModel = '';
+          let fallbackMsTool = 0;
           let compacted = 0;
           let autoApprovedWrites = 0;
           for (let step = 0; step < 3; step += 1) {
@@ -3692,6 +3699,8 @@ globalThis.FreewayCooling = {
             answeredBy = data.provider || '';
             fallbackFrom = data.fallbackFrom || '';
             retriedFrom = data.retriedFrom || '';
+            fallbackAnswerModel = data.model || '';
+            fallbackMsTool = Number(data.fallbackRetryAfterMs) || 0;
             compacted = Number(data.memory?.compacted || 0);
             if (data.usage) lastUsage = data.usage;
             if (data.text) {
@@ -3734,6 +3743,10 @@ globalThis.FreewayCooling = {
           if (fallbackFrom && answeredBy) meta.textContent += ' · via ' + answeredBy;
           if (retriedFrom) meta.textContent += ' · retried from ' + retriedFrom;
           if (compacted) meta.textContent += ' · memory: ' + compacted + ' earlier messages summarised';
+          const preferredTool = retriedFrom || state.skippedModel || '';
+          state.skippedModel = '';
+          if (preferredTool && fallbackMsTool) noteCooldown(preferredTool, fallbackMsTool);
+          if (preferredTool) showFallbackNote(fallbackAnswerModel || state.model, preferredTool);
           if (autoApprovedWrites) {
             meta.textContent += ` · ${autoApprovedWrites} write${autoApprovedWrites === 1 ? '' : 's'} auto-approved`;
           }
@@ -3892,12 +3905,14 @@ globalThis.FreewayCooling = {
         if (gateLeft() || state.busy) return queueSend(images);
         if (images.length && !(await ensureVisionModel())) return;
         const cooling = state.cooling || {};
+        state.skippedModel = '';
         if (FreewayCooling.isCooling(cooling[state.model], Date.now())) {
           const alternative = state.models.find(
             (model) => model.id !== state.model && !FreewayCooling.isCooling(cooling[model.id], Date.now()),
           );
           if (alternative) {
             const skipped = state.model;
+            state.skippedModel = skipped;
             state.model = alternative.id;
             updateModelButton();
             banner(`Skipped cooling ${skipped} — using ${alternative.id}.`, 'close', () => {});
@@ -4455,6 +4470,7 @@ globalThis.FreewayCooling = {
         addActions(userNode.wrap, state.messages.length - 1, 'user');
 
         state.busy = true;
+        clearFallbackNote();
         // Send stays live: a press during an answer holds the message (type-ahead).
         $('stop').disabled = false;
         state.stopRequested = false;
@@ -4490,6 +4506,7 @@ globalThis.FreewayCooling = {
           let answeredBy = '';
           let fallbackFrom = '';
           let retriedFrom = '';
+          let fallbackMs = 0;
           let compacted = 0;
           for (let attempt = 0; ; attempt += 1) {
             try {
@@ -4507,6 +4524,7 @@ globalThis.FreewayCooling = {
               answeredBy = res.headers.get('x-answer-provider') || '';
               fallbackFrom = res.headers.get('x-fallback-from') || '';
               retriedFrom = res.headers.get('x-retried-from') || '';
+              fallbackMs = Number(res.headers.get('x-fallback-retry-after-ms')) || 0;
               compacted = Number(res.headers.get('x-memory-compacted') || 0);
 
           // The Worker sends `{"delta":…}` frames while the model talks, then
@@ -4557,6 +4575,7 @@ globalThis.FreewayCooling = {
               answeredBy = '';
               fallbackFrom = '';
               retriedFrom = '';
+              fallbackMs = 0;
               compacted = 0;
             }
           }
@@ -4588,6 +4607,10 @@ globalThis.FreewayCooling = {
           if (fallbackFrom && answeredBy) meta.textContent += ' · via ' + answeredBy;
           if (retriedFrom) meta.textContent += ' · retried from ' + retriedFrom;
           if (compacted) meta.textContent += ' · memory: ' + compacted + ' earlier messages summarised';
+          const preferredStream = retriedFrom || state.skippedModel || '';
+          state.skippedModel = '';
+          if (preferredStream && fallbackMs) noteCooldown(preferredStream, fallbackMs);
+          if (preferredStream) showFallbackNote(finalModel, preferredStream);
           addMeta(pending.wrap, '', answer);
           if (info && info.keySource === 'browser') meta.textContent += ' · your key';
           releaseHeld();
@@ -5701,6 +5724,49 @@ globalThis.FreewayCooling = {
         state.cooling[model] = FreewayCooling.cooldownUntil(Date.now(), ms, 60_000, 5_000);
         if (!$('rail').hidden && !$('railStatus').hidden) renderStatus();
         renderWhy();
+      }
+
+      let fallbackTimer = 0;
+
+      // Composer-area fallback notice: names the model that actually answered
+      // and counts the preferred model's cooldown down, then says it is back.
+      // The countdown span carries data-until so the global 1s ticker updates
+      // it; the timeout flips the note at expiry. Cleared when the next turn
+      // starts. Cooling entries are local until timestamps here, so unlike the
+      // desktop page no status poll is needed to find the cooldown.
+      function clearFallbackNote() {
+        if (fallbackTimer) {
+          clearTimeout(fallbackTimer);
+          fallbackTimer = 0;
+        }
+        const el = $('fallbackNote');
+        if (!el) return;
+        el.hidden = true;
+        el.textContent = '';
+      }
+
+      function showFallbackNote(answered, preferred) {
+        clearFallbackNote();
+        if (!answered || !preferred || answered === preferred) return;
+        const el = $('fallbackNote');
+        if (!el) return;
+        const until = state.cooling?.[preferred] || 0;
+        const who = `Answered via ${answered} instead of ${preferred}`;
+        if (until > Date.now()) {
+          el.textContent = `${who} — ${preferred} cooling, `;
+          const wait = document.createElement('span');
+          wait.dataset.until = String(until);
+          wait.textContent = retryText(until);
+          el.appendChild(wait);
+          el.appendChild(document.createTextNode('.'));
+          fallbackTimer = setTimeout(() => {
+            fallbackTimer = 0;
+            el.textContent = `${preferred} is back — next answer uses it.`;
+          }, until - Date.now());
+        } else {
+          el.textContent = `${who}.`;
+        }
+        el.hidden = false;
       }
 
       function tryCloudModel(id) {

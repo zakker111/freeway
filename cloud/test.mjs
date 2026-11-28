@@ -340,6 +340,7 @@ async function main() {
       assert.equal(body.text, 'hello from the mock');
       assert.equal(body.model, 'mock/free-two');
       assert.equal(body.retriedFrom, 'mock/free-one');
+      assert.equal(body.fallbackRetryAfterMs, 2000, 'the fallback answer lost the preferred model delay');
       assert.deepEqual(
         chatCalls.map((call) => call.model),
         ['mock/free-one', 'mock/free-two'],
@@ -358,6 +359,7 @@ async function main() {
       assert.equal(response.status, 200);
       assert.equal(response.headers.get('x-answer-provider'), 'openrouter');
       assert.equal(response.headers.get('x-retried-from'), 'mock/free-one');
+      assert.equal(response.headers.get('x-fallback-retry-after-ms'), '2000');
       const text = await response.text();
       assert.match(text, /hello /);
       assert.match(text, /from the stream/);

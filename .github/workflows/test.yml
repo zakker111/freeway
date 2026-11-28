@@ -130,6 +130,14 @@ jobs:
           CHROME_BIN: /usr/bin/google-chrome
         run: npm run test:fallback-note
 
+      - name: Browser cloud fallback notice regression
+        # The cloud composer names the fallback model and counts the preferred
+        # model's cooldown down too: server-side, skipped-at-start and tool-mode
+        # fallbacks show it, and a direct answer stays quiet.
+        env:
+          CHROME_BIN: /usr/bin/google-chrome
+        run: npm run test:cloud-fallback-note
+
       - name: Browser store warning regression
         # A damaged threads.json and threads-archive.json must be explained in the
         # sidebar, and Dismiss must clear the banner for good. The store and CLI

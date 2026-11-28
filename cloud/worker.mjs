@@ -731,7 +731,7 @@ function sseFrame(data) {
  * first byte cannot change the status any more, so they travel as an `error`
  * frame the page can render in place.
  */
-function streamAnswer(upstream, { model, started, source, provider, fallbackFrom, retriedFrom, memory }) {
+function streamAnswer(upstream, { model, started, source, provider, fallbackFrom, retriedFrom, fallbackRetryAfterMs, memory }) {
   let modelSeen = model;
   let usage = null;
   return new Response(
@@ -774,6 +774,7 @@ function streamAnswer(upstream, { model, started, source, provider, fallbackFrom
               provider,
               fallbackFrom,
               retriedFrom,
+              ...(fallbackRetryAfterMs ? { fallbackRetryAfterMs } : {}),
             }),
           );
         } catch {
@@ -803,6 +804,7 @@ function streamAnswer(upstream, { model, started, source, provider, fallbackFrom
         'x-answer-provider': provider ?? '',
         ...(fallbackFrom ? { 'x-fallback-from': fallbackFrom } : {}),
         ...(retriedFrom ? { 'x-retried-from': retriedFrom } : {}),
+        ...(fallbackRetryAfterMs ? { 'x-fallback-retry-after-ms': String(fallbackRetryAfterMs) } : {}),
         ...(memory?.compacted
           ? {
               'x-memory-compacted': String(memory.compacted),
@@ -945,6 +947,7 @@ async function handleChat(request, env) {
   let upstream = null;
   let used = attempts[0];
   let failure = null;
+  let firstFallbackMs = 0;
   for (const [index, attempt] of attempts.entries()) {
     used = attempt;
     try {
@@ -1035,6 +1038,7 @@ async function handleChat(request, env) {
     };
     failure = json(errorBody, upstream.status >= 500 ? 502 : upstream.status, retryHeader(retryAfterMs));
     const canRetry = retryableStatus(upstream.status) && index < attempts.length - 1;
+    if (canRetry && retryAfterMs) firstFallbackMs = firstFallbackMs || retryAfterMs;
     upstream = null;
     if (!canRetry) break;
   }
@@ -1042,6 +1046,9 @@ async function handleChat(request, env) {
   if (!upstream) return failure ?? publicError(502, 'upstream_unreachable', 'No free provider answered.');
   const fallbackFrom = used.provider.id === provider.id ? null : provider.id;
   const retriedFrom = used.model === wanted ? null : wanted;
+  // The page cools the preferred model and counts it down in the composer,
+  // so a fallback answer carries the failed attempt's own delay with it.
+  const fallbackRetryAfterMs = fallbackFrom || retriedFrom ? firstFallbackMs || 0 : 0;
 
   if (streamRequested) {
     return streamAnswer(upstream, {
@@ -1051,6 +1058,7 @@ async function handleChat(request, env) {
       provider: used.provider.id,
       fallbackFrom,
       retriedFrom,
+      fallbackRetryAfterMs,
       memory,
     });
   }
@@ -1082,6 +1090,7 @@ async function handleChat(request, env) {
     provider: used.provider.id,
     fallbackFrom,
     retriedFrom,
+    ...(fallbackRetryAfterMs ? { fallbackRetryAfterMs } : {}),
     usage: payload?.usage ?? null,
     ms: Date.now() - started,
     keySource: used.source,
