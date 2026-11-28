@@ -74,6 +74,12 @@ jobs:
           APP_PATH: freeway.mjs
         run: node test/simulate.mjs
 
+      - name: Live cooldown timer check
+        # No browser: boots the real app against a mock upstream, walks three
+        # chat turns, and proves a cooled model is skipped, then tried again
+        # once the provider delay runs out.
+        run: npm run test:timers
+
       - name: Cloud tests
         # Node 22 still gates node:sqlite behind this flag; the test harness uses it.
         env:
