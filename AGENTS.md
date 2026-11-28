@@ -97,6 +97,7 @@ generated, never edited by hand.
 | `shared/preview.js` | one preview core: static bundler, Markdown renderer, build adapters |
 | `shared/chatty.js` | Chatty companion runtime; the same source is embedded in both pages |
 | `shared/cooling.js` | one cooling core (expiry predicate, cap, countdown label) for the server and both pages |
+| `shared/fallback-note.js` | one fallback notice (wording, countdown, is-back) for both pages; each page injects only its cooldown source |
 | `build/sync-preview.mjs` | inlines the shared preview core, Chatty and cooling into both pages; function replacer required |
 | `lib/github.mjs` | GitHub REST client behind the panel and the `github_*` tools |
 | `lib/commands.mjs` | allowlisted program runner; `shell: false`, filtered env, timeouts |
