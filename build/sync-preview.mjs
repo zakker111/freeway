@@ -21,10 +21,7 @@ if (cooling.includes('</script')) throw new Error('shared/cooling.js contains a 
 // export keywords stripped. Leftover import/export syntax fails here instead
 // of as a broken page; lib/pages.test.mjs re-parses every inline script,
 // which keeps this transform honest.
-const coolingClassic = cooling
-  .replace(/^export\s+default\s+/gm, 'const __default = ')
-  .replace(/^export\s*\{[^}]*\};?\s*$/gm, '')
-  .replace(/^export\s+/gm, '');
+const coolingClassic = cooling.replace(/^export\s+/gm, '');
 if (/^\s*(import|export)\s/m.test(coolingClassic)) {
   throw new Error('shared/cooling.js: could not strip to a classic script');
 }

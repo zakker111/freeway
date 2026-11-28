@@ -11,7 +11,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { gzipSync } from 'node:zlib';
 import { filterModels, buildChain, estimateTokens, supportsParam, cleanImages, toUpstreamMessage } from './lib/models.mjs';
-import { cooldownUntil, liveIds } from './shared/cooling.js';
+import { cooldownUntil, isCooling } from './shared/cooling.js';
 import { compactMessages } from './lib/memory.mjs';
 import { TOOL_DEFINITIONS, runTool, parseTextToolCalls, postAsText } from './lib/tools.mjs';
 import {
@@ -401,7 +401,12 @@ function coolingIds() {
   // timer fix lands in both editions at once. Expired entries stay in the map
   // until New Chat clears it — at most one per model, so the dead weight is
   // bounded and tiny.
-  return liveIds(cooling, Date.now());
+  const now = Date.now();
+  const out = [];
+  for (const [id, entry] of cooling) {
+    if (isCooling(entry.until, now)) out.push(id);
+  }
+  return out;
 }
 
 function resetCooling() {
