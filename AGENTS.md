@@ -25,6 +25,22 @@ Run all five suites (unit, CLI, both simulations, cloud) before bumping the vers
 `freeway.mjs` after `app.mjs`, `lib/` or `public/` changes — the bundle is
 generated, never edited by hand.
 
+## Browser tests
+
+- Chrome 158 (`browsers install chrome@158.0.8127.88`, binary at
+  `chrome/linux-158.0.8127.88/chrome-linux64/chrome`). Newer major versions have
+  not been tried with these suites.
+- System libraries come from `~/chrome-libs` (Ubuntu debs extracted there, no
+  sudo on this box): `LD_LIBRARY_PATH=$HOME/chrome-libs/usr/lib/x86_64-linux-gnu`.
+- `FONTCONFIG_PATH` must be the directory containing `fonts.conf`:
+  `FONTCONFIG_PATH=$HOME/chrome-libs/etc/fonts`. Pointing it at `.../etc`
+  loads no config, the renderer finds no fonts and crashes on the app page, and
+  every CDP call times out (`CDP Runtime.evaluate timed out` /
+  `CDP Storage.clearDataForOrigin timed out`).
+- Full invocation, e.g.:
+  `LD_LIBRARY_PATH=$HOME/chrome-libs/usr/lib/x86_64-linux-gnu FONTCONFIG_PATH=$HOME/chrome-libs/etc/fonts CHROME_BIN=<repo>/chrome/linux-158.0.8127.88/chrome-linux64/chrome npm run test:fallback-note`
+  (same env for `test:cloud-fallback-note` and the other `test:*` browser suites).
+
 ## Invariants — breaking these is a bug
 
 1. **Free models only.** Never send a model id that is not `:free` / `openrouter/free`.

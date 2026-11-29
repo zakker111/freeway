@@ -1143,13 +1143,59 @@ async function main() {
     // not know about is dropped silently: the bundle then loads but dies inside
     // the route that uses the missing names. 2.34.0 shipped that bug once
     // (lib/chats.mjs was in app.mjs but not in build/bundle.mjs).
-    await check('the single-file build inlines every lib module', async () => {
-      const bundle = fs.readFileSync(single, 'utf8');
+    //
+    // The expected set is derived, not listed: walk the relative imports from
+    // app.mjs, so a module the running app never imports is excluded by
+    // construction instead of by a hardcoded name nobody may extend. Both
+    // directions are checked, so if the walk ever under-reads (a new
+    // `export ... from`, an extensionless import, a shared core that stops
+    // being a leaf), the bundler's own output contradicts it loudly instead
+    // of passing quietly.
+    const runtimeModules = (() => {
+      const seen = new Set(['app.mjs']);
+      const queue = ['app.mjs'];
+      while (queue.length) {
+        const relative = queue.pop();
+        const source = fs.readFileSync(path.join(root, relative), 'utf8');
+        // Statements may span lines; only the `from '...'` specifier matters.
+        // No `export ... from` occurs in runtime code, and the shared cores
+        // are leaves by design, so only `import` into lib/ is followed.
+        const statements = source.match(/^\s*import\s[\s\S]*?;/gm) ?? [];
+        for (const statement of statements) {
+          const specifier = statement.match(/\bfrom\s+['"]([^'"]+)['"]/)?.[1] ?? '';
+          if (!specifier.startsWith('.')) continue;
+          // Specifiers are always posix-style; only the existence check below
+          // touches the disk.
+          const resolved = path.posix.normalize(path.posix.join(path.posix.dirname(relative), specifier));
+          if (!resolved.startsWith('lib/') || !resolved.endsWith('.mjs')) continue;
+          // Generated-code strings can look like imports; follow only files.
+          if (!seen.has(resolved) && fs.existsSync(path.join(root, resolved))) {
+            seen.add(resolved);
+            queue.push(resolved);
+          }
+        }
+      }
+      return new Set(
+        [...seen].filter((name) => name.startsWith('lib/')).map((name) => path.basename(name)),
+      );
+    })();
+    const bundle = fs.readFileSync(single, 'utf8');
+    await check('the single-file build inlines every module the app imports', async () => {
+      const missing = [...runtimeModules].filter((name) => !bundle.includes(`lib/${name}`));
+      assert.deepEqual(missing, [], `missing from the bundle: ${missing.join(', ')}`);
+    });
+    await check('the single-file build inlines no module the app never imports', async () => {
       const modules = fs
         .readdirSync(path.join(root, 'lib'))
         .filter((name) => name.endsWith('.mjs') && !name.endsWith('.test.mjs'));
-      const missing = modules.filter((name) => !bundle.includes(`lib/${name}`));
-      assert.deepEqual(missing, [], `missing from the bundle: ${missing.join(', ')}`);
+      const unexpected = modules.filter(
+        (name) => !runtimeModules.has(name) && bundle.includes(`lib/${name}`),
+      );
+      assert.deepEqual(
+        unexpected,
+        [],
+        `inlined but never imported by the app: ${unexpected.join(', ')}`,
+      );
     });
 
     await check('the single-file build runs standalone', async () => {
