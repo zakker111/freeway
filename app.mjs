@@ -2595,6 +2595,84 @@ async function route(req, res) {
     return handleChat(req, res);
   }
 
+  if (req.method === 'POST' && pathname === '/api/gitlab/connect') {
+    if (!requireToken(req, res)) return;
+    try {
+      const body = await readJson(req, 16 * 1024);
+      const token = typeof body?.token === 'string' ? body.token.trim() : '';
+      if (!token) return sendJson(res, 400, { error: 'Paste a GitLab token to connect.' });
+      if (token.length > 1024) return sendJson(res, 400, { error: 'That GitLab token is too long.' });
+      // Validate before saving, so a typo never replaces a working connection.
+      const client = createGitlab(token);
+      const viewer = await client.viewer();
+      secrets().set('GITLAB_TOKEN', token);
+      return sendJson(res, 200, { ok: true, viewer });
+    } catch (error) {
+      return sendJson(res, error.status ?? 502, { error: scrubSecrets(String(error.message ?? error)) });
+    }
+  }
+
+  if (req.method === 'DELETE' && pathname === '/api/gitlab') {
+    if (!requireToken(req, res)) return;
+    try {
+      secrets().remove('GITLAB_TOKEN');
+      return sendJson(res, 200, { ok: true });
+    } catch (error) {
+      return sendJson(res, 500, { error: scrubSecrets(String(error.message ?? error)) });
+    }
+  }
+
+  if (pathname === '/api/gitlab') {
+    if (!requireToken(req, res)) return;
+    const client = gitlab();
+    if (!client.hasToken) {
+      return sendJson(res, 400, {
+        error: 'No GitLab token is saved. Save a GITLAB_TOKEN in Secrets first.',
+      });
+    }
+    try {
+      const what = url.searchParams.get('what') ?? 'viewer';
+      const repo = url.searchParams.get('repo') ?? '';
+      if (what === 'viewer') return sendJson(res, 200, await client.viewer());
+      if (what === 'projects') return sendJson(res, 200, { items: await client.projects() });
+      if (what === 'project') return sendJson(res, 200, await client.project(repo));
+      return sendJson(res, 400, { error: `Unknown view "${what}".` });
+    } catch (error) {
+      return sendJson(res, error.status ?? 502, { error: scrubSecrets(String(error.message ?? error)) });
+    }
+  }
+
+  if (req.method === 'POST' && pathname === '/api/gitlab/clone') {
+    if (!requireToken(req, res)) return;
+    try {
+      const body = await readJson(req, 16 * 1024);
+      const token = secrets().get('GITLAB_TOKEN') ?? '';
+      if (!token) {
+        return sendJson(res, 400, { error: 'Save a GITLAB_TOKEN in Secrets before cloning.' });
+      }
+      const chatId = typeof body?.chat === 'string' && body.chat ? body.chat : null;
+      if (chatId && !CHAT_ID.test(chatId)) {
+        return sendJson(res, 400, { error: 'Missing or invalid chat id.' });
+      }
+      const requested = Object.prototype.hasOwnProperty.call(body ?? {}, 'workspace')
+        ? body.workspace
+        : undefined;
+      const sandbox = workspaceFor(chatId, requested);
+      if (!sandbox.isReady) {
+        return sendJson(res, 400, { error: 'No workspace folder is set. Choose one in Settings.' });
+      }
+      const result = await cloneGitlabRepo({
+        root: sandbox.root,
+        token,
+        repo: body?.repo,
+        folder: body?.folder,
+      });
+      return sendJson(res, 200, { ok: true, ...result });
+    } catch (error) {
+      return sendJson(res, error.status ?? 502, { error: scrubSecrets(String(error.message ?? error)) });
+    }
+  }
+
   if (req.method === 'POST' && pathname === '/api/github/connect') {
     if (!requireToken(req, res)) return;
     try {

@@ -2590,7 +2590,7 @@ globalThis.FreewayFallbackNote = {
         <button id="newChatBtn" class="ghost" title="New chat (Ctrl+Shift+N)">New</button>
         <button id="settingsBtn" class="ghost" title="Settings" aria-label="Settings">⚙</button>
         <button id="quickPreview" class="ghost" type="button" title="Open a working preview">Preview</button>
-        <button id="railBtn" class="ghost" title="Files and GitHub" aria-label="Files and GitHub">▤</button>
+        <button id="railBtn" class="ghost" title="Files, GitHub and GitLab" aria-label="Files, GitHub and GitLab">▤</button>
         <button id="quitBtn" class="ghost" title="Stop the app">Quit</button>
       </div>
     </header>
@@ -2673,10 +2673,11 @@ globalThis.FreewayFallbackNote = {
     </footer>
     </div>
 
-    <aside class="rail hidden" id="rail" aria-label="Files and GitHub">
+    <aside class="rail hidden" id="rail" aria-label="Files, GitHub and GitLab">
       <div class="rail-head">
         <button class="rail-tab active" type="button" data-rail="files">Files</button>
         <button class="rail-tab" type="button" data-rail="github">GitHub</button>
+        <button class="rail-tab" type="button" data-rail="gitlab">GitLab</button>
         <button class="rail-tab" type="button" data-rail="preview">Preview</button>
         <button class="rail-tab" type="button" data-rail="status">Health</button>
         <button class="mini" id="railClose" type="button" title="Hide this panel" aria-label="Hide this panel">✕</button>
@@ -2740,6 +2741,32 @@ globalThis.FreewayFallbackNote = {
           </div>
         </div>
         <p class="fine" id="ghNote">The token stays on this computer. Browsing is read-only. Clones, pushes, issues, comments, reviews, merges, releases and Actions need your approval.</p>
+      </div>
+
+      <div class="rail-body hidden" id="railGitlab">
+        <p class="fine" id="glStatus">Connect GitLab to clone a project into the workspace.</p>
+        <div id="glConnect">
+          <div class="field">
+            <label for="glToken">Personal access token</label>
+            <input id="glToken" type="password" placeholder="glpat-…"
+                   autocomplete="off" spellcheck="false" />
+            <span class="help">Needs the <code>read_api</code> and <code>read_repository</code> scopes; add <code>write_repository</code> to push.</span>
+          </div>
+          <div class="rail-row">
+            <button class="mini" id="glConnectBtn" type="button">Connect GitLab</button>
+            <a class="mini" id="glTokenLink"
+               href="https://gitlab.com/-/user_settings/personal_access_tokens?name=Freeway&scopes=read_api,read_repository,write_repository"
+               target="_blank" rel="noreferrer">Create token ↗</a>
+          </div>
+        </div>
+        <div id="glConnected" hidden>
+          <div class="rail-row">
+            <span class="path">Your projects</span>
+            <button class="mini" id="glDisconnect" type="button">Disconnect</button>
+          </div>
+          <div class="fs-list" id="glProjects"></div>
+        </div>
+        <p class="fine" id="glNote">The token stays on this computer. Listing is read-only; a clone writes one new folder in the workspace.</p>
       </div>
 
       <div class="rail-body hidden" id="railStatus">
@@ -4553,6 +4580,7 @@ globalThis.FreewayFallbackNote = {
         }
         if (tab === "files") refreshFiles();
         if (tab === "github") refreshGithub();
+        if (tab === "gitlab") refreshGitlab();
         if (tab === "preview" && discover) openPreview();
         if (tab === "status") refreshStatus();
       }
@@ -5783,6 +5811,128 @@ globalThis.FreewayFallbackNote = {
           note.className = "fine";
           note.textContent = error.message;
           list.appendChild(note);
+        }
+      }
+
+      function setGitlabConnected(connected) {
+        $("glConnect").hidden = connected;
+        $("glConnected").hidden = !connected;
+      }
+
+      async function connectGitlab() {
+        const input = $("glToken");
+        const token = input.value.trim();
+        const status = $("glStatus");
+        if (!token) {
+          status.textContent = "Paste a GitLab token first.";
+          input.focus();
+          return;
+        }
+        const button = $("glConnectBtn");
+        button.disabled = true;
+        button.textContent = "Connecting…";
+        status.textContent = "Checking the token with GitLab…";
+        try {
+          const result = await api("/api/gitlab/connect", {
+            method: "POST",
+            body: JSON.stringify({ token }),
+          });
+          input.value = "";
+          status.textContent = `Connected as @${result.viewer?.login ?? "you"}`;
+          setStatus("GitLab connected");
+          await refreshGitlab();
+        } catch (error) {
+          status.textContent = error.message;
+        } finally {
+          button.disabled = false;
+          button.textContent = "Connect GitLab";
+        }
+      }
+
+      async function disconnectGitlab() {
+        const ok = await askConfirm(
+          "Disconnect GitLab? The saved token will be deleted from this computer.",
+          "Disconnect GitLab",
+          "Disconnect",
+        );
+        if (!ok) return;
+        try {
+          await api("/api/gitlab", { method: "DELETE" });
+          $("glProjects").textContent = "";
+          $("glToken").value = "";
+          setGitlabConnected(false);
+          $("glStatus").textContent = "Connect GitLab to clone a project into the workspace.";
+          setStatus("GitLab disconnected");
+        } catch (error) {
+          $("glStatus").textContent = error.message;
+        }
+      }
+
+      async function cloneGitlab(fullName, button) {
+        const suggested = fullName.split("/").pop() || "project";
+        const answer = await askPrompt(`Clone ${fullName} into a new folder`, suggested, "Clone project");
+        if (answer === null) return;
+        const folder = answer.trim();
+        if (!folder) return setStatus("a clone folder is required");
+        button.disabled = true;
+        button.textContent = "Cloning…";
+        try {
+          const result = await api("/api/gitlab/clone", {
+            method: "POST",
+            body: JSON.stringify({
+              repo: fullName,
+              folder,
+              chat: state.threadId,
+              workspace: state.workspacePath,
+            }),
+          });
+          setStatus(`cloned ${fullName} into /${result.folder}`);
+          refreshFiles();
+        } catch (error) {
+          setStatus(error.message);
+        } finally {
+          button.disabled = false;
+          button.textContent = "Clone";
+        }
+      }
+
+      async function refreshGitlab() {
+        const status = $("glStatus");
+        const list = $("glProjects");
+        list.textContent = "";
+        try {
+          const me = await api("/api/gitlab?what=viewer");
+          const data = await api("/api/gitlab?what=projects");
+          setGitlabConnected(true);
+          status.textContent = `Connected as @${me.login}`;
+          for (const project of data.items) {
+            const row = document.createElement("div");
+            row.className = "fs-row gh-repo";
+            const name = document.createElement("span");
+            name.className = "name";
+            name.textContent = project.fullName;
+            name.title = project.description || project.fullName;
+            const clone = document.createElement("button");
+            clone.type = "button";
+            clone.className = "mini";
+            clone.textContent = "Clone";
+            clone.title = `Clone ${project.fullName} into the workspace`;
+            clone.addEventListener("click", () => void cloneGitlab(project.fullName, clone));
+            row.append(name, clone);
+            list.appendChild(row);
+          }
+          if (data.items.length === 0) {
+            const note = document.createElement("p");
+            note.className = "fine";
+            note.textContent = "The token cannot see any projects.";
+            list.appendChild(note);
+          }
+        } catch (error) {
+          setGitlabConnected(false);
+          const message = String(error?.message ?? error);
+          status.textContent = /not connected|no gitlab token/i.test(message)
+            ? "Connect GitLab to clone a project into the workspace."
+            : message;
         }
       }
 
@@ -7913,6 +8063,8 @@ globalThis.FreewayFallbackNote = {
       for (const button of document.querySelectorAll("[data-gh-view]")) {
         button.addEventListener("click", () => loadGithubView(button.dataset.ghView));
       }
+      $("glConnectBtn").addEventListener("click", connectGitlab);
+      $("glDisconnect").addEventListener("click", disconnectGitlab);
       $("stRefresh").addEventListener("click", refreshStatus);
       $("pvShot").addEventListener("click", capturePreviewShot);
       $("pvShotDownload").addEventListener("click", downloadPreviewShot);

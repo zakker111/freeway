@@ -567,6 +567,53 @@ async function main() {
     }
   });
 
+  await check('the GitLab API needs the app token and a saved secret', async () => {
+    const app = await startApp();
+    try {
+      const denied = await fetch(`${app.base}/api/gitlab?what=projects`);
+      assert.equal(denied.status, 403);
+
+      const missing = await fetch(`${app.base}/api/gitlab?what=projects`, {
+        headers: { 'x-app-token': app.token },
+      });
+      assert.equal(missing.status, 400);
+      assert.match((await missing.json()).error, /GITLAB_TOKEN/);
+    } finally {
+      await stopApp(app);
+    }
+  });
+
+  await check('GitLab connect and clone refuse empty credentials without network', async () => {
+    const app = await startApp();
+    const headers = { 'content-type': 'application/json', 'x-app-token': app.token };
+    try {
+      const denied = await fetch(`${app.base}/api/gitlab/connect`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ token: 'glpat_never_sent' }),
+      });
+      assert.equal(denied.status, 403);
+
+      const empty = await fetch(`${app.base}/api/gitlab/connect`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ token: '   ' }),
+      });
+      assert.equal(empty.status, 400);
+      assert.match((await empty.json()).error, /Paste a GitLab token/);
+
+      const clone = await fetch(`${app.base}/api/gitlab/clone`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ repo: 'mygroup/myapp' }),
+      });
+      assert.equal(clone.status, 400);
+      assert.match((await clone.json()).error, /GITLAB_TOKEN/);
+    } finally {
+      await stopApp(app);
+    }
+  });
+
   await check('a tokenless chat request is refused', async () => {
     const app = await startApp();
     try {
