@@ -547,6 +547,130 @@ function gitlab() {
   return createGitlab(secrets().get('GITLAB_TOKEN') ?? '');
 }
 
+// The /api/github and /api/gitlab routes are one shape twice: save or clear a
+// token, read through the client, and clone through the shared git module. Each
+// host is a descriptor and the pair of handlers below serves both, so a fix, a
+// new view or a third host cannot land in one copy only.
+const GIT_ROUTE_HOSTS = {
+  github: {
+    label: 'GitHub',
+    secret: 'GITHUB_TOKEN',
+    client: createGithub,
+    clone: cloneGithubRepo,
+    paste: 'Paste a GitHub token to connect.',
+    missing: 'No GitHub token is saved. Connect GitHub in the GitHub panel.',
+    notConnected: 'Connect GitHub in the GitHub panel before cloning.',
+    views: {
+      viewer: (client) => client.viewer(),
+      repos: async (client) => ({ items: await client.repos() }),
+      repo: (client, query) => client.repo(query.repo),
+      branches: async (client, query) => ({ items: await client.branches(query.repo) }),
+      issues: async (client, query) => ({ items: await client.issues(query.repo, query.state) }),
+      issue: (client, query) => client.issue(query.repo, query.number),
+      pulls: async (client, query) => ({ items: await client.pulls(query.repo, query.state) }),
+      pull: (client, query) => client.pull(query.repo, query.number),
+      commits: async (client, query) => ({ items: await client.commits(query.repo, query.branch) }),
+      commit: (client, query) => client.commit(query.repo, query.sha),
+      reviews: async (client, query) => ({ items: await client.reviews(query.repo, query.number) }),
+      comments: async (client, query) => ({ items: await client.comments(query.repo, query.number) }),
+      workflows: async (client, query) => ({ items: await client.workflows(query.repo) }),
+      runs: async (client, query) => ({ items: await client.workflowRuns(query.repo) }),
+      releases: async (client, query) => ({ items: await client.releases(query.repo) }),
+    },
+  },
+  gitlab: {
+    label: 'GitLab',
+    secret: 'GITLAB_TOKEN',
+    client: createGitlab,
+    clone: cloneGitlabRepo,
+    paste: 'Paste a GitLab token to connect.',
+    missing: 'No GitLab token is saved. Save a GITLAB_TOKEN in Secrets first.',
+    notConnected: 'Save a GITLAB_TOKEN in Secrets before cloning.',
+    views: {
+      viewer: (client) => client.viewer(),
+      projects: async (client) => ({ items: await client.projects() }),
+      project: (client, query) => client.project(query.repo),
+    },
+  },
+};
+
+/** Connect, disconnect or read one host's data through its saved token. */
+async function gitConnectionRoute(req, res, host, action, url) {
+  if (!requireToken(req, res)) return;
+  try {
+    if (action === '/connect') {
+      if (req.method !== 'POST') return sendJson(res, 405, { error: 'Method not allowed.' });
+      const body = await readJson(req, 16 * 1024);
+      const token = typeof body?.token === 'string' ? body.token.trim() : '';
+      if (!token) return sendJson(res, 400, { error: host.paste });
+      if (token.length > 1024) {
+        return sendJson(res, 400, { error: `That ${host.label} token is too long.` });
+      }
+      // Validate before saving, so a typo never replaces a working connection.
+      const viewer = await host.client(token).viewer();
+      secrets().set(host.secret, token);
+      return sendJson(res, 200, { ok: true, viewer });
+    }
+    if (req.method === 'DELETE') {
+      try {
+        secrets().remove(host.secret);
+      } catch (error) {
+        return sendJson(res, 500, { error: scrubSecrets(String(error.message ?? error)) });
+      }
+      return sendJson(res, 200, { ok: true });
+    }
+    if (req.method !== 'GET') return sendJson(res, 405, { error: 'Method not allowed.' });
+
+    const client = host.client(secrets().get(host.secret) ?? '');
+    if (!client.hasToken) return sendJson(res, 400, { error: host.missing });
+    const what = url.searchParams.get('what') ?? 'viewer';
+    if (!Object.hasOwn(host.views, what)) {
+      return sendJson(res, 400, { error: `Unknown view "${what}".` });
+    }
+    const view = host.views[what];
+    const query = {
+      repo: url.searchParams.get('repo') ?? '',
+      state: url.searchParams.get('state') ?? 'open',
+      number: url.searchParams.get('number') ?? '',
+      sha: url.searchParams.get('sha') ?? '',
+      branch: url.searchParams.get('branch') ?? '',
+    };
+    return sendJson(res, 200, await view(client, query));
+  } catch (error) {
+    return sendJson(res, error.status ?? 502, { error: scrubSecrets(String(error.message ?? error)) });
+  }
+}
+
+/** Clone one repository of either host into the chat's workspace. */
+async function gitCloneRoute(req, res, host) {
+  if (!requireToken(req, res)) return;
+  try {
+    const body = await readJson(req, 16 * 1024);
+    const token = secrets().get(host.secret) ?? '';
+    if (!token) return sendJson(res, 400, { error: host.notConnected });
+    const chatId = typeof body?.chat === 'string' && body.chat ? body.chat : null;
+    if (chatId && !CHAT_ID.test(chatId)) {
+      return sendJson(res, 400, { error: 'Missing or invalid chat id.' });
+    }
+    const requested = Object.prototype.hasOwnProperty.call(body ?? {}, 'workspace')
+      ? body.workspace
+      : undefined;
+    const sandbox = workspaceFor(chatId, requested);
+    if (!sandbox.isReady) {
+      return sendJson(res, 400, { error: 'No workspace folder is set. Choose one in Settings.' });
+    }
+    const result = await host.clone({
+      root: sandbox.root,
+      token,
+      repo: body?.repo,
+      folder: body?.folder,
+    });
+    return sendJson(res, 200, { ok: true, ...result });
+  } catch (error) {
+    return sendJson(res, error.status ?? 502, { error: scrubSecrets(String(error.message ?? error)) });
+  }
+}
+
 // Rebuilt per call so a settings change applies to the next command. With the
 // checkbox off the allowlist is empty, and an empty allowlist refuses everything.
 function commandRunner(root = loadConfig().workspace ?? '') {
@@ -2595,175 +2719,15 @@ async function route(req, res) {
     return handleChat(req, res);
   }
 
-  if (req.method === 'POST' && pathname === '/api/gitlab/connect') {
-    if (!requireToken(req, res)) return;
-    try {
-      const body = await readJson(req, 16 * 1024);
-      const token = typeof body?.token === 'string' ? body.token.trim() : '';
-      if (!token) return sendJson(res, 400, { error: 'Paste a GitLab token to connect.' });
-      if (token.length > 1024) return sendJson(res, 400, { error: 'That GitLab token is too long.' });
-      // Validate before saving, so a typo never replaces a working connection.
-      const client = createGitlab(token);
-      const viewer = await client.viewer();
-      secrets().set('GITLAB_TOKEN', token);
-      return sendJson(res, 200, { ok: true, viewer });
-    } catch (error) {
-      return sendJson(res, error.status ?? 502, { error: scrubSecrets(String(error.message ?? error)) });
-    }
-  }
-
-  if (req.method === 'DELETE' && pathname === '/api/gitlab') {
-    if (!requireToken(req, res)) return;
-    try {
-      secrets().remove('GITLAB_TOKEN');
-      return sendJson(res, 200, { ok: true });
-    } catch (error) {
-      return sendJson(res, 500, { error: scrubSecrets(String(error.message ?? error)) });
-    }
-  }
-
-  if (pathname === '/api/gitlab') {
-    if (!requireToken(req, res)) return;
-    const client = gitlab();
-    if (!client.hasToken) {
-      return sendJson(res, 400, {
-        error: 'No GitLab token is saved. Save a GITLAB_TOKEN in Secrets first.',
-      });
-    }
-    try {
-      const what = url.searchParams.get('what') ?? 'viewer';
-      const repo = url.searchParams.get('repo') ?? '';
-      if (what === 'viewer') return sendJson(res, 200, await client.viewer());
-      if (what === 'projects') return sendJson(res, 200, { items: await client.projects() });
-      if (what === 'project') return sendJson(res, 200, await client.project(repo));
-      return sendJson(res, 400, { error: `Unknown view "${what}".` });
-    } catch (error) {
-      return sendJson(res, error.status ?? 502, { error: scrubSecrets(String(error.message ?? error)) });
-    }
-  }
-
-  if (req.method === 'POST' && pathname === '/api/gitlab/clone') {
-    if (!requireToken(req, res)) return;
-    try {
-      const body = await readJson(req, 16 * 1024);
-      const token = secrets().get('GITLAB_TOKEN') ?? '';
-      if (!token) {
-        return sendJson(res, 400, { error: 'Save a GITLAB_TOKEN in Secrets before cloning.' });
-      }
-      const chatId = typeof body?.chat === 'string' && body.chat ? body.chat : null;
-      if (chatId && !CHAT_ID.test(chatId)) {
-        return sendJson(res, 400, { error: 'Missing or invalid chat id.' });
-      }
-      const requested = Object.prototype.hasOwnProperty.call(body ?? {}, 'workspace')
-        ? body.workspace
-        : undefined;
-      const sandbox = workspaceFor(chatId, requested);
-      if (!sandbox.isReady) {
-        return sendJson(res, 400, { error: 'No workspace folder is set. Choose one in Settings.' });
-      }
-      const result = await cloneGitlabRepo({
-        root: sandbox.root,
-        token,
-        repo: body?.repo,
-        folder: body?.folder,
-      });
-      return sendJson(res, 200, { ok: true, ...result });
-    } catch (error) {
-      return sendJson(res, error.status ?? 502, { error: scrubSecrets(String(error.message ?? error)) });
-    }
-  }
-
-  if (req.method === 'POST' && pathname === '/api/github/connect') {
-    if (!requireToken(req, res)) return;
-    try {
-      const body = await readJson(req, 16 * 1024);
-      const token = typeof body?.token === 'string' ? body.token.trim() : '';
-      if (!token) return sendJson(res, 400, { error: 'Paste a GitHub token to connect.' });
-      if (token.length > 1024) return sendJson(res, 400, { error: 'That GitHub token is too long.' });
-      // Validate before saving, so a typo never replaces a working connection.
-      const client = createGithub(token);
-      const viewer = await client.viewer();
-      secrets().set('GITHUB_TOKEN', token);
-      return sendJson(res, 200, { ok: true, viewer });
-    } catch (error) {
-      return sendJson(res, error.status ?? 502, { error: scrubSecrets(String(error.message ?? error)) });
-    }
-  }
-
-  if (req.method === 'DELETE' && pathname === '/api/github') {
-    if (!requireToken(req, res)) return;
-    try {
-      secrets().remove('GITHUB_TOKEN');
-      return sendJson(res, 200, { ok: true });
-    } catch (error) {
-      return sendJson(res, 500, { error: scrubSecrets(String(error.message ?? error)) });
-    }
-  }
-
-  if (req.method === 'POST' && pathname === '/api/github/clone') {
-    if (!requireToken(req, res)) return;
-    try {
-      const body = await readJson(req, 16 * 1024);
-      const token = secrets().get('GITHUB_TOKEN') ?? '';
-      if (!token) {
-        return sendJson(res, 400, { error: 'Connect GitHub in the GitHub panel before cloning.' });
-      }
-      const chatId = typeof body?.chat === 'string' && body.chat ? body.chat : null;
-      if (chatId && !CHAT_ID.test(chatId)) {
-        return sendJson(res, 400, { error: 'Missing or invalid chat id.' });
-      }
-      const requested = Object.prototype.hasOwnProperty.call(body ?? {}, 'workspace')
-        ? body.workspace
-        : undefined;
-      const sandbox = workspaceFor(chatId, requested);
-      if (!sandbox.isReady) {
-        return sendJson(res, 400, { error: 'No workspace folder is set. Choose one in Settings.' });
-      }
-      const result = await cloneGithubRepo({
-        root: sandbox.root,
-        token,
-        repo: body?.repo,
-        folder: body?.folder,
-      });
-      return sendJson(res, 200, { ok: true, ...result });
-    } catch (error) {
-      return sendJson(res, error.status ?? 502, { error: scrubSecrets(String(error.message ?? error)) });
-    }
-  }
-
-  if (pathname === '/api/github') {
-    if (!requireToken(req, res)) return;
-    const client = github();
-    if (!client.hasToken) {
-      return sendJson(res, 400, {
-        error: 'No GitHub token is saved. Connect GitHub in the GitHub panel.',
-      });
-    }
-    try {
-      const what = url.searchParams.get('what') ?? 'viewer';
-      const repo = url.searchParams.get('repo') ?? '';
-      const state = url.searchParams.get('state') ?? 'open';
-      const number = url.searchParams.get('number') ?? '';
-      const sha = url.searchParams.get('sha') ?? '';
-      const branch = url.searchParams.get('branch') ?? '';
-      if (what === 'viewer') return sendJson(res, 200, await client.viewer());
-      if (what === 'repos') return sendJson(res, 200, { items: await client.repos() });
-      if (what === 'repo') return sendJson(res, 200, await client.repo(repo));
-      if (what === 'branches') return sendJson(res, 200, { items: await client.branches(repo) });
-      if (what === 'issues') return sendJson(res, 200, { items: await client.issues(repo, state) });
-      if (what === 'issue') return sendJson(res, 200, await client.issue(repo, number));
-      if (what === 'pulls') return sendJson(res, 200, { items: await client.pulls(repo, state) });
-      if (what === 'pull') return sendJson(res, 200, await client.pull(repo, number));
-      if (what === 'commits') return sendJson(res, 200, { items: await client.commits(repo, branch) });
-      if (what === 'commit') return sendJson(res, 200, await client.commit(repo, sha));
-      if (what === 'reviews') return sendJson(res, 200, { items: await client.reviews(repo, number) });
-      if (what === 'comments') return sendJson(res, 200, { items: await client.comments(repo, number) });
-      if (what === 'workflows') return sendJson(res, 200, { items: await client.workflows(repo) });
-      if (what === 'runs') return sendJson(res, 200, { items: await client.workflowRuns(repo) });
-      if (what === 'releases') return sendJson(res, 200, { items: await client.releases(repo) });
-      return sendJson(res, 400, { error: `Unknown view "${what}".` });
-    } catch (error) {
-      return sendJson(res, error.status ?? 502, { error: scrubSecrets(String(error.message ?? error)) });
+  // Both hosts share one pair of handlers; the path names the host.
+  const gitRoute = /^\/api\/(github|gitlab)(\/[a-z]+)?$/.exec(pathname);
+  if (gitRoute) {
+    const host = GIT_ROUTE_HOSTS[gitRoute[1]];
+    const action = gitRoute[2] ?? '';
+    if (action === '' || action === '/connect') return gitConnectionRoute(req, res, host, action, url);
+    if (action === '/clone') {
+      if (req.method !== 'POST') return sendJson(res, 405, { error: 'Method not allowed.' });
+      return gitCloneRoute(req, res, host);
     }
   }
 
