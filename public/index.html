@@ -2590,7 +2590,7 @@ globalThis.FreewayFallbackNote = {
         <button id="newChatBtn" class="ghost" title="New chat (Ctrl+Shift+N)">New</button>
         <button id="settingsBtn" class="ghost" title="Settings" aria-label="Settings">⚙</button>
         <button id="quickPreview" class="ghost" type="button" title="Open a working preview">Preview</button>
-        <button id="railBtn" class="ghost" title="Files, GitHub and GitLab" aria-label="Files, GitHub and GitLab">▤</button>
+        <button id="railBtn" class="ghost" title="Files and GitHub" aria-label="Files and GitHub">▤</button>
         <button id="quitBtn" class="ghost" title="Stop the app">Quit</button>
       </div>
     </header>
@@ -2673,11 +2673,10 @@ globalThis.FreewayFallbackNote = {
     </footer>
     </div>
 
-    <aside class="rail hidden" id="rail" aria-label="Files, GitHub and GitLab">
+    <aside class="rail hidden" id="rail" aria-label="Files and GitHub">
       <div class="rail-head">
         <button class="rail-tab active" type="button" data-rail="files">Files</button>
         <button class="rail-tab" type="button" data-rail="github">GitHub</button>
-        <button class="rail-tab" type="button" data-rail="gitlab">GitLab</button>
         <button class="rail-tab" type="button" data-rail="preview">Preview</button>
         <button class="rail-tab" type="button" data-rail="status">Health</button>
         <button class="mini" id="railClose" type="button" title="Hide this panel" aria-label="Hide this panel">✕</button>
@@ -2741,32 +2740,6 @@ globalThis.FreewayFallbackNote = {
           </div>
         </div>
         <p class="fine" id="ghNote">The token stays on this computer. Browsing is read-only. Clones, pushes, issues, comments, reviews, merges, releases and Actions need your approval.</p>
-      </div>
-
-      <div class="rail-body hidden" id="railGitlab">
-        <p class="fine" id="glStatus">Connect GitLab to clone a project into the workspace.</p>
-        <div id="glConnect">
-          <div class="field">
-            <label for="glToken">Personal access token</label>
-            <input id="glToken" type="password" placeholder="glpat-…"
-                   autocomplete="off" spellcheck="false" />
-            <span class="help">Needs the <code>read_api</code> and <code>read_repository</code> scopes; add <code>write_repository</code> to push.</span>
-          </div>
-          <div class="rail-row">
-            <button class="mini" id="glConnectBtn" type="button">Connect GitLab</button>
-            <a class="mini" id="glTokenLink"
-               href="https://gitlab.com/-/user_settings/personal_access_tokens?name=Freeway&scopes=read_api,read_repository"
-               target="_blank" rel="noreferrer">Create token ↗</a>
-          </div>
-        </div>
-        <div id="glConnected" hidden>
-          <div class="rail-row">
-            <span class="path">Your projects</span>
-            <button class="mini" id="glDisconnect" type="button">Disconnect</button>
-          </div>
-          <div class="fs-list" id="glProjects"></div>
-        </div>
-        <p class="fine" id="glNote">The token stays on this computer. Listing is read-only; a clone writes one new folder in the workspace.</p>
       </div>
 
       <div class="rail-body hidden" id="railStatus">
@@ -4580,7 +4553,6 @@ globalThis.FreewayFallbackNote = {
         }
         if (tab === "files") refreshFiles();
         if (tab === "github") githubPanel.refresh();
-        if (tab === "gitlab") gitlabPanel.refresh();
         if (tab === "preview" && discover) openPreview();
         if (tab === "status") refreshStatus();
       }
@@ -5632,9 +5604,8 @@ globalThis.FreewayFallbackNote = {
         }
       }
 
-      // One implementation for both git rails, the way lib/git-remote.mjs does it
-      // for clone/pull/push: a host descriptor names its elements, its URLs and
-      // its one list view, and everything else is shared.
+      // The GitHub rail: one descriptor names its elements, its URLs and its list
+      // row, so connect, disconnect, refresh and clone live in one closure.
       function cloneButton(item, clone) {
         const button = document.createElement("button");
         button.type = "button";
@@ -5661,17 +5632,6 @@ globalThis.FreewayFallbackNote = {
         open.title = repo.description || repo.fullName;
         open.addEventListener("click", () => openRepo(repo.fullName));
         row.append(open, cloneButton(repo, clone));
-        return row;
-      }
-
-      function gitlabRow(project, clone) {
-        const row = document.createElement("div");
-        row.className = "fs-row git-repo";
-        const name = document.createElement("span");
-        name.className = "name";
-        name.textContent = project.fullName;
-        name.title = project.description || project.fullName;
-        row.append(name, cloneButton(project, clone));
         return row;
       }
 
@@ -5806,22 +5766,6 @@ globalThis.FreewayFallbackNote = {
           $("ghRepoBox").hidden = true;
           state.ghRepo = "";
         },
-      });
-
-      const gitlabPanel = createGitPanel({
-        label: "GitLab",
-        prefix: "gl",
-        listSuffix: "Projects",
-        viewerUrl: "/api/gitlab?what=viewer",
-        listUrl: "/api/gitlab?what=projects",
-        connectUrl: "/api/gitlab/connect",
-        disconnectUrl: "/api/gitlab",
-        cloneUrl: "/api/gitlab/clone",
-        folder: "project",
-        cloneTitle: "Clone project",
-        empty: "The token cannot see any projects.",
-        idle: "Connect GitLab to clone a project into the workspace.",
-        row: gitlabRow,
       });
 
       async function openRepo(fullName) {
@@ -8002,14 +7946,6 @@ globalThis.FreewayFallbackNote = {
       for (const button of document.querySelectorAll("[data-gh-view]")) {
         button.addEventListener("click", () => loadGithubView(button.dataset.ghView));
       }
-      $("glConnectBtn").addEventListener("click", gitlabPanel.connect);
-      $("glToken").addEventListener("keydown", (event) => {
-        if (event.key === "Enter") {
-          event.preventDefault();
-          gitlabPanel.connect();
-        }
-      });
-      $("glDisconnect").addEventListener("click", gitlabPanel.disconnect);
       $("stRefresh").addEventListener("click", refreshStatus);
       $("pvShot").addEventListener("click", capturePreviewShot);
       $("pvShotDownload").addEventListener("click", downloadPreviewShot);

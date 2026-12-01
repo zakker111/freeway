@@ -567,76 +567,22 @@ async function main() {
     }
   });
 
-  await check('the GitLab API needs the app token and a saved secret', async () => {
-    const app = await startApp();
-    try {
-      const denied = await fetch(`${app.base}/api/gitlab?what=projects`);
-      assert.equal(denied.status, 403);
-
-      const missing = await fetch(`${app.base}/api/gitlab?what=projects`, {
-        headers: { 'x-app-token': app.token },
-      });
-      assert.equal(missing.status, 400);
-      assert.match((await missing.json()).error, /GITLAB_TOKEN/);
-    } finally {
-      await stopApp(app);
-    }
-  });
-
-  await check('GitLab connect and clone refuse empty credentials without network', async () => {
+  await check('the GitHub route answers an unknown view with its own table', async () => {
     const app = await startApp();
     const headers = { 'content-type': 'application/json', 'x-app-token': app.token };
     try {
-      const denied = await fetch(`${app.base}/api/gitlab/connect`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ token: 'glpat_never_sent' }),
-      });
-      assert.equal(denied.status, 403);
-
-      const empty = await fetch(`${app.base}/api/gitlab/connect`, {
+      const saved = await fetch(`${app.base}/api/secrets`, {
         method: 'POST',
         headers,
-        body: JSON.stringify({ token: '   ' }),
+        body: JSON.stringify({ name: 'GITHUB_TOKEN', value: 'ghp_offline_only' }),
       });
-      assert.equal(empty.status, 400);
-      assert.match((await empty.json()).error, /Paste a GitLab token/);
-
-      const clone = await fetch(`${app.base}/api/gitlab/clone`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ repo: 'mygroup/myapp' }),
-      });
-      assert.equal(clone.status, 400);
-      assert.match((await clone.json()).error, /GITLAB_TOKEN/);
-    } finally {
-      await stopApp(app);
-    }
-  });
-
-  await check('both git routes answer an unknown view from their own table', async () => {
-    const app = await startApp();
-    const headers = { 'content-type': 'application/json', 'x-app-token': app.token };
-    try {
-      for (const [name, value] of [
-        ['GITHUB_TOKEN', 'ghp_offline_only'],
-        ['GITLAB_TOKEN', 'glpat_offline_only'],
-      ]) {
-        const saved = await fetch(`${app.base}/api/secrets`, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({ name, value }),
+      assert.equal(saved.status, 200);
+      for (const what of ['constructor', '__proto__', 'toString']) {
+        const res = await fetch(`${app.base}/api/github?what=${what}`, {
+          headers: { 'x-app-token': app.token },
         });
-        assert.equal(saved.status, 200, name);
-      }
-      for (const host of ['github', 'gitlab']) {
-        for (const what of ['constructor', '__proto__', 'toString']) {
-          const res = await fetch(`${app.base}/api/${host}?what=${what}`, {
-            headers: { 'x-app-token': app.token },
-          });
-          assert.equal(res.status, 400, `${host} ${what}`);
-          assert.match((await res.json()).error, /Unknown view/, `${host} ${what}`);
-        }
+        assert.equal(res.status, 400, what);
+        assert.match((await res.json()).error, /Unknown view/, what);
       }
     } finally {
       await stopApp(app);

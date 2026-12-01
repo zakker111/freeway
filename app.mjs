@@ -46,8 +46,6 @@ import { browserEnv, captureScreenshot, screenshotAllowed, screenshotViewport } 
 import { openSecrets } from './lib/secrets.mjs';
 import { createGithub } from './lib/github.mjs';
 import { cloneGithubRepo, pullGithubRepo, pushGithubRepo, switchGithubBranch } from './lib/github-clone.mjs';
-import { createGitlab } from './lib/gitlab.mjs';
-import { cloneGitlabRepo, pullGitlabRepo, pushGitlabRepo } from './lib/gitlab-clone.mjs';
 import { createWorkspaceArchive } from './lib/archive.mjs';
 import { buildDocx } from './lib/docx.mjs';
 import { buildPdf } from './lib/pdf.mjs';
@@ -541,78 +539,46 @@ function github() {
   return createGithub(secrets().get('GITHUB_TOKEN') ?? '');
 }
 
-// Same shape for GitLab: a PAT saved as GITLAB_TOKEN, validated before it
-// replaces a working connection. No OAuth, no server sessions (guest-only).
-function gitlab() {
-  return createGitlab(secrets().get('GITLAB_TOKEN') ?? '');
-}
-
-// The /api/github and /api/gitlab routes are one shape twice: save or clear a
-// token, read through the client, and clone through the shared git module. Each
-// host is a descriptor and the pair of handlers below serves both, so a fix, a
-// new view or a third host cannot land in one copy only.
-const GIT_ROUTE_HOSTS = {
-  github: {
-    label: 'GitHub',
-    secret: 'GITHUB_TOKEN',
-    client: createGithub,
-    clone: cloneGithubRepo,
-    paste: 'Paste a GitHub token to connect.',
-    missing: 'No GitHub token is saved. Connect GitHub in the GitHub panel.',
-    notConnected: 'Connect GitHub in the GitHub panel before cloning.',
-    views: {
-      viewer: (client) => client.viewer(),
-      repos: async (client) => ({ items: await client.repos() }),
-      repo: (client, query) => client.repo(query.repo),
-      branches: async (client, query) => ({ items: await client.branches(query.repo) }),
-      issues: async (client, query) => ({ items: await client.issues(query.repo, query.state) }),
-      issue: (client, query) => client.issue(query.repo, query.number),
-      pulls: async (client, query) => ({ items: await client.pulls(query.repo, query.state) }),
-      pull: (client, query) => client.pull(query.repo, query.number),
-      commits: async (client, query) => ({ items: await client.commits(query.repo, query.branch) }),
-      commit: (client, query) => client.commit(query.repo, query.sha),
-      reviews: async (client, query) => ({ items: await client.reviews(query.repo, query.number) }),
-      comments: async (client, query) => ({ items: await client.comments(query.repo, query.number) }),
-      workflows: async (client, query) => ({ items: await client.workflows(query.repo) }),
-      runs: async (client, query) => ({ items: await client.workflowRuns(query.repo) }),
-      releases: async (client, query) => ({ items: await client.releases(query.repo) }),
-    },
-  },
-  gitlab: {
-    label: 'GitLab',
-    secret: 'GITLAB_TOKEN',
-    client: createGitlab,
-    clone: cloneGitlabRepo,
-    paste: 'Paste a GitLab token to connect.',
-    missing: 'No GitLab token is saved. Save a GITLAB_TOKEN in Secrets first.',
-    notConnected: 'Save a GITLAB_TOKEN in Secrets before cloning.',
-    views: {
-      viewer: (client) => client.viewer(),
-      projects: async (client) => ({ items: await client.projects() }),
-    },
-  },
+// The views one saved GitHub token can read. A name that is not a key here is
+// refused before any client call, so "constructor" cannot reach a method.
+const GITHUB_VIEWS = {
+  viewer: (client) => client.viewer(),
+  repos: async (client) => ({ items: await client.repos() }),
+  repo: (client, query) => client.repo(query.repo),
+  branches: async (client, query) => ({ items: await client.branches(query.repo) }),
+  issues: async (client, query) => ({ items: await client.issues(query.repo, query.state) }),
+  issue: (client, query) => client.issue(query.repo, query.number),
+  pulls: async (client, query) => ({ items: await client.pulls(query.repo, query.state) }),
+  pull: (client, query) => client.pull(query.repo, query.number),
+  commits: async (client, query) => ({ items: await client.commits(query.repo, query.branch) }),
+  commit: (client, query) => client.commit(query.repo, query.sha),
+  reviews: async (client, query) => ({ items: await client.reviews(query.repo, query.number) }),
+  comments: async (client, query) => ({ items: await client.comments(query.repo, query.number) }),
+  workflows: async (client, query) => ({ items: await client.workflows(query.repo) }),
+  runs: async (client, query) => ({ items: await client.workflowRuns(query.repo) }),
+  releases: async (client, query) => ({ items: await client.releases(query.repo) }),
 };
 
-/** Connect, disconnect or read one host's data through its saved token. */
-async function gitConnectionRoute(req, res, host, action, url) {
+/** Connect, disconnect or read GitHub data through the saved token. */
+async function githubConnectionRoute(req, res, action, url) {
   if (!requireToken(req, res)) return;
   try {
     if (action === '/connect') {
       if (req.method !== 'POST') return sendJson(res, 405, { error: 'Method not allowed.' });
       const body = await readJson(req, 16 * 1024);
       const token = typeof body?.token === 'string' ? body.token.trim() : '';
-      if (!token) return sendJson(res, 400, { error: host.paste });
+      if (!token) return sendJson(res, 400, { error: 'Paste a GitHub token to connect.' });
       if (token.length > 1024) {
-        return sendJson(res, 400, { error: `That ${host.label} token is too long.` });
+        return sendJson(res, 400, { error: 'That GitHub token is too long.' });
       }
       // Validate before saving, so a typo never replaces a working connection.
-      const viewer = await host.client(token).viewer();
-      secrets().set(host.secret, token);
+      const viewer = await createGithub(token).viewer();
+      secrets().set('GITHUB_TOKEN', token);
       return sendJson(res, 200, { ok: true, viewer });
     }
     if (req.method === 'DELETE') {
       try {
-        secrets().remove(host.secret);
+        secrets().remove('GITHUB_TOKEN');
       } catch (error) {
         return sendJson(res, 500, { error: scrubSecrets(String(error.message ?? error)) });
       }
@@ -620,13 +586,15 @@ async function gitConnectionRoute(req, res, host, action, url) {
     }
     if (req.method !== 'GET') return sendJson(res, 405, { error: 'Method not allowed.' });
 
-    const client = host.client(secrets().get(host.secret) ?? '');
-    if (!client.hasToken) return sendJson(res, 400, { error: host.missing });
+    const client = createGithub(secrets().get('GITHUB_TOKEN') ?? '');
+    if (!client.hasToken) {
+      return sendJson(res, 400, { error: 'No GitHub token is saved. Connect GitHub in the GitHub panel.' });
+    }
     const what = url.searchParams.get('what') ?? 'viewer';
-    if (!Object.hasOwn(host.views, what)) {
+    if (!Object.hasOwn(GITHUB_VIEWS, what)) {
       return sendJson(res, 400, { error: `Unknown view "${what}".` });
     }
-    const view = host.views[what];
+    const view = GITHUB_VIEWS[what];
     const query = {
       repo: url.searchParams.get('repo') ?? '',
       state: url.searchParams.get('state') ?? 'open',
@@ -640,13 +608,13 @@ async function gitConnectionRoute(req, res, host, action, url) {
   }
 }
 
-/** Clone one repository of either host into the chat's workspace. */
-async function gitCloneRoute(req, res, host) {
+/** Clone one GitHub repository into the chat's workspace. */
+async function githubCloneRoute(req, res) {
   if (!requireToken(req, res)) return;
   try {
     const body = await readJson(req, 16 * 1024);
-    const token = secrets().get(host.secret) ?? '';
-    if (!token) return sendJson(res, 400, { error: host.notConnected });
+    const token = secrets().get('GITHUB_TOKEN') ?? '';
+    if (!token) return sendJson(res, 400, { error: 'Connect GitHub in the GitHub panel before cloning.' });
     const chatId = typeof body?.chat === 'string' && body.chat ? body.chat : null;
     if (chatId && !CHAT_ID.test(chatId)) {
       return sendJson(res, 400, { error: 'Missing or invalid chat id.' });
@@ -658,7 +626,7 @@ async function gitCloneRoute(req, res, host) {
     if (!sandbox.isReady) {
       return sendJson(res, 400, { error: 'No workspace folder is set. Choose one in Settings.' });
     }
-    const result = await host.clone({
+    const result = await cloneGithubRepo({
       root: sandbox.root,
       token,
       repo: body?.repo,
@@ -867,9 +835,6 @@ async function runToolConfirmed(res, name, args, ctx, signal) {
     name === 'github_push' ||
     name === 'github_branch' ||
     name === 'github_clone' ||
-    name === 'gitlab_clone' ||
-    name === 'gitlab_pull' ||
-    name === 'gitlab_push' ||
     name === 'run_command' ||
     name === 'run_tests' ||
     name === 'git_commit' ||
@@ -1992,28 +1957,6 @@ async function handleChat(req, res) {
               }),
             githubBranch: (folder, name, create) =>
               switchGithubBranch({ root: turnWorkspace.root, folder, name, create }),
-            gitlab: gitlab(),
-            gitlabClone: (repo, folder) =>
-              cloneGitlabRepo({
-                root: turnWorkspace.root,
-                token: secrets().get('GITLAB_TOKEN') ?? '',
-                repo,
-                folder,
-              }),
-            gitlabPull: (repo, folder) =>
-              pullGitlabRepo({
-                root: turnWorkspace.root,
-                token: secrets().get('GITLAB_TOKEN') ?? '',
-                repo,
-                folder,
-              }),
-            gitlabPush: (repo, folder) =>
-              pushGitlabRepo({
-                root: turnWorkspace.root,
-                token: secrets().get('GITLAB_TOKEN') ?? '',
-                repo,
-                folder,
-              }),
             notify: async (text) => {
               const webhook = secrets().get('NOTIFY_WEBHOOK_URL') ?? '';
               if (!webhook) {
@@ -2718,15 +2661,13 @@ async function route(req, res) {
     return handleChat(req, res);
   }
 
-  // Both hosts share one pair of handlers; the path names the host.
-  const gitRoute = /^\/api\/(github|gitlab)(\/[a-z]+)?$/.exec(pathname);
+  const gitRoute = /^\/api\/github(\/[a-z]+)?$/.exec(pathname);
   if (gitRoute) {
-    const host = GIT_ROUTE_HOSTS[gitRoute[1]];
-    const action = gitRoute[2] ?? '';
-    if (action === '' || action === '/connect') return gitConnectionRoute(req, res, host, action, url);
+    const action = gitRoute[1] ?? '';
+    if (action === '' || action === '/connect') return githubConnectionRoute(req, res, action, url);
     if (action === '/clone') {
       if (req.method !== 'POST') return sendJson(res, 405, { error: 'Method not allowed.' });
-      return gitCloneRoute(req, res, host);
+      return githubCloneRoute(req, res);
     }
   }
 

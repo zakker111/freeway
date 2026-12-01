@@ -475,10 +475,6 @@ between machines.
 | `github_push` | Pushes the current branch to its origin | **approved per call**, no force, tags or other branches, token passed only to the child process |
 | `github_branch` | Creates and switches, or switches, a local branch | **approved per call**, local only, no network |
 | `github_clone` | Clones a repository's latest commit into the workspace | **approved per call**, one new folder directly inside the workspace, shallow copy, refuses an existing folder, token passed only to the child process and never written to the remote URL or git config |
-| `gitlab_list` | Projects the saved token can see, or one project by path | read-only, 20 rows, 12s timeout; needs `GITLAB_TOKEN` in Secrets |
-| `gitlab_clone` | Clones a GitLab project's latest commit into the workspace | **approved per call**, one new folder directly inside the workspace, shallow copy, refuses an existing folder, token passed only to the child process and never written to the remote URL or git config |
-| `gitlab_pull` | Fast-forwards the current branch of a GitLab clone | **approved per call**, plain HTTPS gitlab.com origin only, no merge or rebase |
-| `gitlab_push` | Pushes the current branch of a GitLab clone to its origin | **approved per call**, no force, tags or other branches, token passed only to the child process |
 | `render_chart` | Writes a self-contained SVG line, bar or pie chart as HTML | **approved per call**, 200 points, escaped labels, no scripts or external assets |
 | `notify` | Sends a short message to the configured webhook | **approved per call**, fixed `NOTIFY_WEBHOOK_URL` secret, 4 KB, no redirects |
 | `post_url` | Sends an unauthenticated POST to a public URL | **approved per call**, 16 KB body, no custom headers, redirects refused |
@@ -502,8 +498,7 @@ a model rejects the parameter. By default, anything that writes or executes —
 `write_file`, `apply_patch`, `scaffold_project`, `github_create_issue`, `github_update_issue`,
 `github_comment`, `github_create_pull`, `github_review_pull`, `github_merge_pull`, `github_actions`,
 `github_create_release`, `github_create_repo`, `github_pull`, `github_push`, `github_branch`,
-`github_clone`, `gitlab_clone`, `gitlab_pull`, `gitlab_push`,
-`run_command`, `run_check`, `run_tests`, `git_commit`, `git_revert`, `start_process`,
+`github_clone`, `run_command`, `run_check`, `run_tests`, `git_commit`, `git_revert`, `start_process`,
 `stop_process` — stops at an Allow / Deny card first, and a dropped
 connection or a three-minute wait counts as Deny. An expired card says so, marks the step
 skipped, and offers **Try again**, which asks the assistant for that step in a new turn. The off-by-default **Auto-approve Build
@@ -525,13 +520,8 @@ remote URL or git config. Push sends only the current branch and never forces. B
 is not bundled because it needs an OAuth App client ID; the token connection works without
 shipping a client secret.
 
-GitLab works the same way with a personal access token saved as `GITLAB_TOKEN` in
-Secrets (a token with `read_api` scope is enough to list and clone; pushing needs
-`write_repository`). The model gets `gitlab_list`, `gitlab_clone`, `gitlab_pull`
-and `gitlab_push`: list projects, clone one shallow copy into a new workspace
-folder, then pull and push that checkout. Uploading to either host is
-clone → edit → `git_commit` → approved push (or create the repo/project first,
-then push). GitLab has no rail panel yet — Secrets + the model tools are the v1.
+Uploading is clone → edit → `git_commit` → approved push (or create the repository
+first, then push).
 
 The desktop Files rail also exports the current workspace as a ZIP. The export excludes
 secrets, `.git`, dependency folders and symlinks. The Settings panel can export the current
