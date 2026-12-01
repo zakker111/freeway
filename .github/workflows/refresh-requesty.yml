@@ -1,0 +1,88 @@
+name: Refresh Requesty
+
+# Requesty's free lineup rotates without notice — the table still offering an
+# id that now bills fails the free-claims check. This workflow re-reads the
+# public catalog every morning and opens a PR when the $0 ids moved, so the
+# weekly Free claims check stays green without a manual edit.
+#
+# What it does:
+# - runs `node scripts/refresh-requesty.mjs` (single shared table only;
+#   the cloud Worker adapts that table, so no second file is touched)
+# - logs `node scripts/check-free-claims.mjs` after the rewrite (informational;
+#   unrelated drift must not block the Requesty PR)
+# - pushes the diff to `auto/requesty-<date>` and opens a PR with `gh`
+#
+# What it never does: version bumps, releases, or pushing straight to main.
+# The allowlist is data — the next release carries it with its normal bump,
+# and the PR's own Tests run proves the new ids are still $0.
+
+on:
+  schedule:
+    # Daily, 45 minutes before the Monday free-claims run also covers.
+    - cron: "15 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: refresh-requesty
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    name: Refresh Requesty $0 allowlist
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38baf677262 # v4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          # Same pin as the per-push workflow; the script needs plain Node 20+.
+          node-version: "22.23.5"
+
+      - name: Refresh the allowlist
+        run: node scripts/refresh-requesty.mjs
+
+      - name: Verify the drift check after the refresh
+        # Informational: a Requesty drift here means the refresh itself failed
+        # and needs a human; drift on another provider must not block this PR.
+        run: node scripts/check-free-claims.mjs || true
+
+      - name: Open a PR when the catalog moved
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- lib/providers.mjs; then
+            echo "Allowlist already up to date; nothing to propose."
+            exit 0
+          fi
+          DATE="$(date -u +%F)"
+          BRANCH="auto/requesty-${DATE}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$BRANCH"
+          git add lib/providers.mjs
+          git commit -m "chore: refresh Requesty \$0 allowlist (${DATE})
+
+          Automated: re-read the public catalog; only ids verified at \$0 kept."
+          git push -u origin "$BRANCH"
+          if gh pr view "$BRANCH" --json number >/dev/null 2>&1; then
+            echo "A PR for ${BRANCH} already exists; not opening another."
+            exit 0
+          fi
+          git diff "origin/main...${BRANCH}" -- lib/providers.mjs | head -60
+          gh pr create \
+            --base main \
+            --head "$BRANCH" \
+            --title "chore: refresh Requesty \$0 allowlist (${DATE})" \
+            --body "Automated refresh from the public Requesty catalog.
+
+          - Only ids priced \$0 in and out are kept; billed ids are dropped.
+          - Fallbacks rotate to the fresh \$0 ids (max 3).
+          - No version bump: the next release carries this with its normal bump.
+
+          Check: the PR's own Tests run re-reads the catalogs (free-claims step), so a green run proves the new ids are still \$0."

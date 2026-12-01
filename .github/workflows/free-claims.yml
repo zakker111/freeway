@@ -1,0 +1,37 @@
+name: Free claims
+
+# Free lineups rotate without notice (Requesty dropped four $0 ids on
+# 2026-11-29, including the first fallback). The per-push Tests workflow only
+# notices that when someone happens to push, so this re-reads the catalogs
+# that prove "free" every Monday morning even when nobody pushed. A table
+# still offering an id that now bills fails the run.
+#
+# When Requesty is the one that moved, the daily Refresh Requesty workflow
+# has usually already opened the PR — `npm run refresh:requesty` is the same
+# script it runs, rewriting the shared table.
+on:
+  schedule:
+    # Monday 06:00 UTC, weekly.
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Re-check provider free claims
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          # Same pin as the per-push workflow; the script needs plain Node 20+.
+          node-version: "22.23.5"
+
+      - name: Re-check provider free claims
+        # A flaky endpoint warns instead of failing, and key-gated providers
+        # are skipped without their keys — only real drift turns the run red.
+        run: node scripts/check-free-claims.mjs

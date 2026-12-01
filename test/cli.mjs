@@ -169,6 +169,69 @@ async function main() {
     }
   });
 
+  await check('a removed provider is unknown on every route', async () => {
+    // Mistral was removed: Free mode covers Vibe/Studio only and API keys
+    // need billing activation, so it is not a free provider. A saved config
+    // or stale page may still name it; every route must say unknown loudly
+    // instead of sending, listing, or selecting it.
+    const app = await startApp();
+    const headers = { 'content-type': 'application/json', 'x-app-token': app.token };
+    try {
+      const chat = await fetch(`${app.base}/api/chat`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ provider: 'mistral', messages: [{ role: 'user', content: 'hi' }] }),
+      });
+      assert.equal(chat.status, 400, 'a removed provider was sent');
+      assert.match((await chat.json()).error, /Unknown provider/);
+
+      const select = await fetch(`${app.base}/api/config`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ provider: 'mistral' }),
+      });
+      assert.equal(select.status, 400, 'a removed provider was selectable');
+      assert.match((await select.json()).error, /Unknown provider/);
+
+      const models = await fetch(`${app.base}/api/models?provider=mistral`, { headers });
+      assert.equal(models.status, 400, 'a removed provider still lists models');
+      assert.match((await models.json()).error, /Unknown provider/);
+
+      // A healthy provider reaches its own checks, not the unknown-provider refusal.
+      const groq = await fetch(`${app.base}/api/chat`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ provider: 'groq', messages: [{ role: 'user', content: 'hi' }] }),
+      });
+      assert.equal(groq.status, 400, 'an unkeyed provider should fail on its key, not send');
+    } finally {
+      await stopApp(app);
+    }
+  });
+
+  await check('a stale saved provider is echoed, never silently replaced', async () => {
+    // A config saved before a provider was removed still names it. The boot
+    // payloads must echo that id while omitting it from the list, so the page
+    // can name the stale choice instead of showing a blank select — and the
+    // saved value is only rewritten by an explicit POST.
+    const app = await startApp();
+    try {
+      fs.writeFileSync(path.join(app.dir, 'env-config.json'), JSON.stringify({ provider: 'mistral' }));
+      const listed = await (await fetch(`${app.base}/api/providers`)).json();
+      assert.equal(listed.provider, 'mistral');
+      assert.ok(!listed.providers.some((entry) => entry.id === 'mistral'));
+      assert.ok(listed.providers.some((entry) => entry.id === 'openrouter'));
+      assert.equal((await (await fetch(`${app.base}/api/config`)).json()).provider, 'mistral');
+      // Reading the boot payloads rewrote nothing.
+      assert.equal(
+        JSON.parse(fs.readFileSync(path.join(app.dir, 'env-config.json'), 'utf8')).provider,
+        'mistral',
+      );
+    } finally {
+      await stopApp(app);
+    }
+  });
+
   await check('HEAD / reports the page without a body', async () => {
     const app = await startApp();
     try {

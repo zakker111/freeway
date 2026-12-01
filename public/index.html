@@ -6019,26 +6019,43 @@ globalThis.FreewayFallbackNote = {
       // read by the header before the first chat exists.
       let activeProviderId = "openrouter";
       let providers = [];
+      // True when the saved provider is no longer offered (removed upstream).
+      // The select names it instead of going blank, and boot skips the key
+      // overlay for it — the unknown-provider status says what to do. The
+      // saved value is never rewritten here; switching is the user's call.
+      function isSavedProviderStale() {
+        return providers.length > 0 && !providers.some((provider) => provider.id === activeProviderId);
+      }
 
       function providerInfo(id = activeProviderId) {
         return providers.find((provider) => provider.id === id) || {
           id,
-          label: "OpenRouter",
+          label: id,
           hasKey: false,
           requiresAccount: false,
           hasAccount: false,
-          freePolicy: "pricing",
-          planLabel: "free plan",
-          limitLines: ["No published request numbers; the provider sets the cap."],
-          keyHint: "sk-or-v1-…",
-          keysUrl: "https://openrouter.ai/settings/keys",
-          note: "Free models only — every id is checked against live pricing before it is sent.",
+          freePolicy: "",
+          planLabel: "not offered",
+          limitLines: [],
+          keyHint: "",
+          keysUrl: "",
+          note: "This provider is no longer offered. Choose another provider above; nothing saved was changed.",
         };
       }
 
       function renderProviders() {
         const select = $("provider");
         select.textContent = "";
+        if (isSavedProviderStale()) {
+          // Name the stale choice instead of leaving a blank select: the
+          // dropdown itself is the one-click switch, and the disabled option
+          // cannot be re-picked once the user moves on.
+          const stale = document.createElement("option");
+          stale.value = activeProviderId;
+          stale.disabled = true;
+          stale.textContent = `${activeProviderId} — no longer offered`;
+          select.appendChild(stale);
+        }
         for (const provider of providers) {
           const option = document.createElement("option");
           option.value = provider.id;
@@ -6060,11 +6077,13 @@ globalThis.FreewayFallbackNote = {
         const pill = $("policy");
         pill.textContent = info.planLabel || (info.freePolicy === "pricing" ? "verified free" : "free plan");
         pill.title = [
-          info.freePolicy === "pricing"
-            ? "Each model id is checked against live pricing before it is sent."
-            : info.freePolicy === "local"
-              ? "Runs on this computer: no key, no account, nothing sent to a company."
-              : `Allowlist of ${info.label} models; the plan is ${info.planLabel || "free"}.`,
+          !info.freePolicy
+            ? ""
+            : info.freePolicy === "pricing"
+              ? "Each model id is checked against live pricing before it is sent."
+              : info.freePolicy === "local"
+                ? "Runs on this computer: no key, no account, nothing sent to a company."
+                : `Allowlist of ${info.label} models; the plan is ${info.planLabel || "free"}.`,
           info.note || "",
         ]
           .filter(Boolean)
@@ -7481,7 +7500,7 @@ globalThis.FreewayFallbackNote = {
         // the first message, not only after a send or a file write.
         if (state.messages.length === 0) showEmptyThread();
 
-        if (config && (!config.hasKey || (config.requiresAccount && !config.hasAccount))) {
+        if (config && !isSavedProviderStale() && (!config.hasKey || (config.requiresAccount && !config.hasAccount))) {
           showKeyOverlay(
             config.hasKey && !config.hasAccount
               ? "That provider also needs its Account ID before it can make requests."

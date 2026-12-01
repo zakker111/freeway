@@ -49,6 +49,13 @@ jobs:
         # curl's command line. This keeps it from creeping back.
         run: node scripts/check-secrets.mjs
 
+      - name: Re-check provider free claims
+        # Free lineups rotate without notice (Requesty dropped four $0 ids on
+        # 2026-11-29). The catalogs that prove "free" are re-read here; an id
+        # that now bills fails, a flaky endpoint only warns, and key-gated
+        # providers are skipped without their keys.
+        run: node scripts/check-free-claims.mjs
+
       - name: Install cloud dependencies
         working-directory: cloud
         run: npm ci

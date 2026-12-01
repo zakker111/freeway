@@ -79,6 +79,8 @@ const repairMod = stripModule(read('lib/repair.mjs'), 'lib/repair.mjs');
 const secretsMod = stripModule(read('lib/secrets.mjs'), 'lib/secrets.mjs');
 const githubMod = stripModule(read('lib/github.mjs'), 'lib/github.mjs');
 const githubCloneMod = stripModule(read('lib/github-clone.mjs'), 'lib/github-clone.mjs');
+const gitlabMod = stripModule(read('lib/gitlab.mjs'), 'lib/gitlab.mjs');
+const gitlabCloneMod = stripModule(read('lib/gitlab-clone.mjs'), 'lib/gitlab-clone.mjs');
 const commandsMod = stripModule(read('lib/commands.mjs'), 'lib/commands.mjs');
 const processesMod = stripModule(read('lib/processes.mjs'), 'lib/processes.mjs');
 const statusMod = stripModule(read('lib/status.mjs'), 'lib/status.mjs');
@@ -115,6 +117,8 @@ collectNames(repairMod.code, 'lib/repair.mjs');
 collectNames(secretsMod.code, 'lib/secrets.mjs');
 collectNames(githubMod.code, 'lib/github.mjs');
 collectNames(githubCloneMod.code, 'lib/github-clone.mjs');
+collectNames(gitlabMod.code, 'lib/gitlab.mjs');
+collectNames(gitlabCloneMod.code, 'lib/gitlab-clone.mjs');
 collectNames(commandsMod.code, 'lib/commands.mjs');
 collectNames(processesMod.code, 'lib/processes.mjs');
 collectNames(statusMod.code, 'lib/status.mjs');
@@ -325,6 +329,14 @@ ${githubMod.code}
 /* --------------------------------------------------- lib/github-clone.mjs */
 
 ${githubCloneMod.code}
+
+/* --------------------------------------------------------- lib/gitlab.mjs */
+
+${gitlabMod.code}
+
+/* --------------------------------------------------- lib/gitlab-clone.mjs */
+
+${gitlabCloneMod.code}
 
 /* ------------------------------------------------------ lib/commands.mjs */
 

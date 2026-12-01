@@ -1,7 +1,7 @@
 # Freeway
 
 Freeway is a local chat app for **free** models across OpenRouter, Requesty, Groq,
-Gemini, Mistral, Cohere, SambaNova, Aion Labs, Z.AI, Free.ai, Cloudflare Workers AI, OVHcloud
+Gemini, Cohere, SambaNova, Aion Labs, Z.AI, Free.ai, Cloudflare Workers AI, OVHcloud
 and local Ollama. A tiny black cat named **Chatty** lives at the edge of the page: she offers a short
 tip, an occasional joke, a pounce, a double-click trick, an idle game of yarn ball — she bats
 it a few times, slips toward the edge and peeks back — and **Cat school**, eight playful
@@ -321,12 +321,12 @@ Free models need no credits, but a negative balance blocks even them.
 
 ## What it does
 
-### Twelve hosted providers, straight from the picker
+### Eleven hosted providers, straight from the picker
 
-**OpenRouter** (`sk-or-…`, free model ids only), **Groq** (`gsk_…`), **Gemini** (`AIza…`),
-**Mistral AI**, **Cohere**, **SambaNova**, **Aion Labs**, **Z.AI**, **Free.ai** (`sk-free-…`),
+**OpenRouter** (`sk-or-…`, free model ids only), **Requesty** (`sk-…`), **Groq** (`gsk_…`), **Gemini** (`AIza…`),
+**Cohere**, **SambaNova**, **Aion Labs**, **Z.AI**, **Free.ai** (`sk-free-…`),
 **Cloudflare Workers AI** and **OVHcloud** are all in the header picker from the first start —
-the desktop app and the cloud edition offer the same twelve hosted providers. The desktop app adds a
+the desktop app and the cloud edition offer the same eleven hosted providers. The desktop app adds a
 twelfth, **Ollama (local)**, which runs on your own machine and needs no key; the cloud edition
 cannot reach your computer, so it does not appear there. A provider without a key is still
 listed, marked `— add key`: select it and the key screen shows that provider's console link.
@@ -342,16 +342,15 @@ conversation to another service. Switch provider yourself if you want a differen
 the selected provider the app can still retry another free model, and nothing is streamed
 until a model accepts, so you either get one clean answer or one honest error.
 
-Each new provider has a real free tier with no card: Mistral's "Experiment" plan (rate-limited
-per key), Cohere's trial key (1,000 calls/month, 20 requests/min) and SambaNova's no-payment
-tier (20 requests/min, 20/day per model). Those caps are deliberately small — they are useful
-for a quick test, not all-day drivers.
+Each new provider has a real free tier with no card: Cohere's trial key (1,000 calls/month,
+20 requests/min) and SambaNova's no-payment tier (20 requests/min, 20/day per model). Those caps
+are deliberately small — they are useful for a quick test, not all-day drivers.
 
 ### Counts you can see
 
 - **Free requests left today:** the header pill on OpenRouter shows the number the key reports
   (`N free today`, or credits when the key has them) and refreshes after every answer, so a
-  shrinking allowance is visible before the next send. Groq, Gemini, Mistral, Cohere and
+  shrinking allowance is visible before the next send. Groq, Gemini, Cohere and
   SambaNova publish no remaining-quota endpoint, so there the pill names the plan instead —
   `free · daily quota`, or `free · monthly quota` for Cohere.
 - **This chat:** the footer counts your messages (or `used of cap free requests` when a cap is
@@ -476,6 +475,10 @@ between machines.
 | `github_push` | Pushes the current branch to its origin | **approved per call**, no force, tags or other branches, token passed only to the child process |
 | `github_branch` | Creates and switches, or switches, a local branch | **approved per call**, local only, no network |
 | `github_clone` | Clones a repository's latest commit into the workspace | **approved per call**, one new folder directly inside the workspace, shallow copy, refuses an existing folder, token passed only to the child process and never written to the remote URL or git config |
+| `gitlab_list` | Projects the saved token can see, or one project by path | read-only, 20 rows, 12s timeout; needs `GITLAB_TOKEN` in Secrets |
+| `gitlab_clone` | Clones a GitLab project's latest commit into the workspace | **approved per call**, one new folder directly inside the workspace, shallow copy, refuses an existing folder, token passed only to the child process and never written to the remote URL or git config |
+| `gitlab_pull` | Fast-forwards the current branch of a GitLab clone | **approved per call**, plain HTTPS gitlab.com origin only, no merge or rebase |
+| `gitlab_push` | Pushes the current branch of a GitLab clone to its origin | **approved per call**, no force, tags or other branches, token passed only to the child process |
 | `render_chart` | Writes a self-contained SVG line, bar or pie chart as HTML | **approved per call**, 200 points, escaped labels, no scripts or external assets |
 | `notify` | Sends a short message to the configured webhook | **approved per call**, fixed `NOTIFY_WEBHOOK_URL` secret, 4 KB, no redirects |
 | `post_url` | Sends an unauthenticated POST to a public URL | **approved per call**, 16 KB body, no custom headers, redirects refused |
@@ -499,7 +502,8 @@ a model rejects the parameter. By default, anything that writes or executes —
 `write_file`, `apply_patch`, `scaffold_project`, `github_create_issue`, `github_update_issue`,
 `github_comment`, `github_create_pull`, `github_review_pull`, `github_merge_pull`, `github_actions`,
 `github_create_release`, `github_create_repo`, `github_pull`, `github_push`, `github_branch`,
-`github_clone`, `run_command`, `run_check`, `run_tests`, `git_commit`, `git_revert`, `start_process`,
+`github_clone`, `gitlab_clone`, `gitlab_pull`, `gitlab_push`,
+`run_command`, `run_check`, `run_tests`, `git_commit`, `git_revert`, `start_process`,
 `stop_process` — stops at an Allow / Deny card first, and a dropped
 connection or a three-minute wait counts as Deny. An expired card says so, marks the step
 skipped, and offers **Try again**, which asks the assistant for that step in a new turn. The off-by-default **Auto-approve Build
@@ -520,6 +524,14 @@ supplied only to the git child process through a credential helper and is never 
 remote URL or git config. Push sends only the current branch and never forces. Browser OAuth
 is not bundled because it needs an OAuth App client ID; the token connection works without
 shipping a client secret.
+
+GitLab works the same way with a personal access token saved as `GITLAB_TOKEN` in
+Secrets (a token with `read_api` scope is enough to list and clone; pushing needs
+`write_repository`). The model gets `gitlab_list`, `gitlab_clone`, `gitlab_pull`
+and `gitlab_push`: list projects, clone one shallow copy into a new workspace
+folder, then pull and push that checkout. Uploading to either host is
+clone → edit → `git_commit` → approved push (or create the repo/project first,
+then push). GitLab has no rail panel yet — Secrets + the model tools are the v1.
 
 The desktop Files rail also exports the current workspace as a ZIP. The export excludes
 secrets, `.git`, dependency folders and symlinks. The Settings panel can export the current
@@ -658,7 +670,6 @@ models this app will send.
 | **Requesty** | <https://app.requesty.ai/api-keys> → **Create key** | `sk-…` | 200 requests/day on free models; only ids verified at `$0` are sent |
 | **Groq** | <https://console.groq.com/keys> → **Create API key** | `gsk_…` | about 30 requests/min and 1,000/day; `gpt-oss`, `qwen`, `llama`, `moonshotai` only |
 | **Gemini (AI Studio)** | <https://aistudio.google.com/apikey> → **Create API key** | `AIza…` | free tier; `flash` and `gemma` only, `pro` and media models are blocked |
-| **Mistral AI** | <https://console.mistral.ai/api-keys> → **Create new key** | opaque | free "Experiment" plan, rate-limited per key; small and ministral models only |
 | **Cohere** | <https://dashboard.cohere.com/api-keys> → **Trial key** | opaque | trial key: 1,000 calls/month, 20 requests/min; chat models only |
 | **SambaNova** | <https://cloud.sambanova.ai/apis> → **Create API key** | opaque | no-payment tier: 20 requests/min, 20/day per model |
 | **Aion Labs** | <https://www.aionlabs.ai/> → console | opaque | free plan: 15 requests/min, 20,000 tokens/day |
@@ -667,8 +678,8 @@ models this app will send.
 | **OVHcloud** | none — keyless | — | public demo endpoint: 2 requests/min per model, no sign-up |
 
 Requesty rotates which models are free, so its allowlist is generated from the live
-catalog with `npm run refresh:requesty`. The script rewrites both editions and only ever
-adds ids it saw priced `$0`.
+catalog with `npm run refresh:requesty`. The script rewrites the shared provider table and only ever
+adds ids it saw priced `$0`; a daily workflow opens the PR automatically.
 
 1. Open the link for the provider you want, sign in, and create a key.
 2. Copy it immediately — most consoles show it only once.
@@ -683,7 +694,7 @@ adds ids it saw priced `$0`.
 - **Cloud, just for you:** choose the provider, press **key**, paste. It stays in that tab's
   `sessionStorage` and is sent per request; the Worker does not store it.
 - **Cloud, for every visitor:** add `OPENROUTER_API_KEY`, `GROQ_API_KEY`,
-  `GEMINI_API_KEY`, `MISTRAL_API_KEY`, `COHERE_API_KEY`, `SAMBANOVA_API_KEY`,
+  `GEMINI_API_KEY`, `COHERE_API_KEY`, `SAMBANOVA_API_KEY`,
   `AION_API_KEY`, `ZAI_API_KEY`, `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`
   under **Sites → Secrets**. Visitors then need no key at all; OVHcloud works with no
   secret.
@@ -695,15 +706,15 @@ the provider console and create another.
 token, has no free tier, and is not offered here; a `grok_…` key is rejected by the Groq
 field. **GitHub Copilot** is not offered either — it has no public chat API.
 
-Groq, Gemini, Mistral, Cohere and SambaNova expose no pricing in their model lists, so "free"
+Groq, Gemini, Cohere and SambaNova expose no pricing in their model lists, so "free"
 there means "included in the free plan": the header badge names the plan
-(`free · daily quota`) instead of `free · always`. Gemini Pro, Mistral Large/Medium, embedding, rerank, OCR and audio models are excluded
+(`free · daily quota`) instead of `free · always`. Gemini Pro, embedding, rerank, OCR and audio models are excluded
 deliberately — a key with billing enabled must not be able to spend money from here. Keys are
 stored in `config.json` (0600); the page only ever learns whether a key exists.
 
 Environment overrides, mostly for tests: `GROQ_BASE_URL`, `GEMINI_BASE_URL`,
-`MISTRAL_BASE_URL`, `COHERE_BASE_URL`, `SAMBANOVA_BASE_URL`, `OPENROUTER_BASE_URL`, plus
-`GROQ_API_KEY` / `GEMINI_API_KEY` / `MISTRAL_API_KEY` / `COHERE_API_KEY` /
+`COHERE_BASE_URL`, `SAMBANOVA_BASE_URL`, `OPENROUTER_BASE_URL`, plus
+`GROQ_API_KEY` / `GEMINI_API_KEY` / `COHERE_API_KEY` /
 `SAMBANOVA_API_KEY` / `OPENROUTER_API_KEY` / `ZAI_API_KEY` / `CLOUDFLARE_API_TOKEN` /
 `CLOUDFLARE_ACCOUNT_ID` to skip the saved file.
 
@@ -731,7 +742,7 @@ Both are guest-only.
   same dialog offers **Use OVHcloud instead — no key**, which selects the keyless provider and
   starts a chat without a key.
 - **Key on the deployment?** Add `OPENROUTER_API_KEY`, `GROQ_API_KEY`, `GEMINI_API_KEY`,
-  `MISTRAL_API_KEY`, `COHERE_API_KEY`, `SAMBANOVA_API_KEY`, `AION_API_KEY`, `ZAI_API_KEY`,
+  `COHERE_API_KEY`, `SAMBANOVA_API_KEY`, `AION_API_KEY`, `ZAI_API_KEY`,
   `CLOUDFLARE_API_TOKEN` (and `CLOUDFLARE_ACCOUNT_ID`) under **Sites → Secrets** and
   visitors never see a key field for that provider.
 - **Free only, checked on the server:** the requested id must still be free in the live
@@ -797,15 +808,15 @@ previews also collect script errors, failed assets and unhandled promise rejecti
 small problems card under the frame, instead of leaving a silent blank page. Remote
 http(s) previews are cross-origin, so their errors stay in the browser console.
 
-The cloud edition carries the **same twelve hosted providers** as the desktop app. A key comes
-from a Sites secret (`OPENROUTER_API_KEY`, `GROQ_API_KEY`, `GEMINI_API_KEY`, `MISTRAL_API_KEY`,
+The cloud edition carries the **same eleven hosted providers** as the desktop app. A key comes
+from a Sites secret (`OPENROUTER_API_KEY`, `GROQ_API_KEY`, `GEMINI_API_KEY`,
 `COHERE_API_KEY`, `SAMBANOVA_API_KEY`, `AION_API_KEY`, `ZAI_API_KEY`, `CLOUDFLARE_API_TOKEN`,
 `CLOUDFLARE_ACCOUNT_ID`) or, when no secret is set, from the page — kept in that tab's
 `sessionStorage` and sent as `x-provider-key`; Cloudflare's account ID travels as
 `x-provider-account`. OVHcloud needs no key at all, and Z.AI only admits its free
 `glm-4.7-flash` model. The free-plan rules are enforced on the
 server: OpenRouter by live pricing, the others by allow/deny lists, so `whisper-*`,
-embeddings, rerankers, Gemini `pro` and Mistral Large are refused there too.
+embeddings, rerankers and Gemini `pro` are refused there too.
 
 Publish it yourself:
 

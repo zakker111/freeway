@@ -46,6 +46,8 @@ import { browserEnv, captureScreenshot, screenshotAllowed, screenshotViewport } 
 import { openSecrets } from './lib/secrets.mjs';
 import { createGithub } from './lib/github.mjs';
 import { cloneGithubRepo, pullGithubRepo, pushGithubRepo, switchGithubBranch } from './lib/github-clone.mjs';
+import { createGitlab } from './lib/gitlab.mjs';
+import { cloneGitlabRepo, pullGitlabRepo, pushGitlabRepo } from './lib/gitlab-clone.mjs';
 import { createWorkspaceArchive } from './lib/archive.mjs';
 import { buildDocx } from './lib/docx.mjs';
 import { buildPdf } from './lib/pdf.mjs';
@@ -539,6 +541,12 @@ function github() {
   return createGithub(secrets().get('GITHUB_TOKEN') ?? '');
 }
 
+// Same shape for GitLab: a PAT saved as GITLAB_TOKEN, validated before it
+// replaces a working connection. No OAuth, no server sessions (guest-only).
+function gitlab() {
+  return createGitlab(secrets().get('GITLAB_TOKEN') ?? '');
+}
+
 // Rebuilt per call so a settings change applies to the next command. With the
 // checkbox off the allowlist is empty, and an empty allowlist refuses everything.
 function commandRunner(root = loadConfig().workspace ?? '') {
@@ -736,6 +744,9 @@ async function runToolConfirmed(res, name, args, ctx, signal) {
     name === 'github_push' ||
     name === 'github_branch' ||
     name === 'github_clone' ||
+    name === 'gitlab_clone' ||
+    name === 'gitlab_pull' ||
+    name === 'gitlab_push' ||
     name === 'run_command' ||
     name === 'run_tests' ||
     name === 'git_commit' ||
@@ -1858,6 +1869,28 @@ async function handleChat(req, res) {
               }),
             githubBranch: (folder, name, create) =>
               switchGithubBranch({ root: turnWorkspace.root, folder, name, create }),
+            gitlab: gitlab(),
+            gitlabClone: (repo, folder) =>
+              cloneGitlabRepo({
+                root: turnWorkspace.root,
+                token: secrets().get('GITLAB_TOKEN') ?? '',
+                repo,
+                folder,
+              }),
+            gitlabPull: (repo, folder) =>
+              pullGitlabRepo({
+                root: turnWorkspace.root,
+                token: secrets().get('GITLAB_TOKEN') ?? '',
+                repo,
+                folder,
+              }),
+            gitlabPush: (repo, folder) =>
+              pushGitlabRepo({
+                root: turnWorkspace.root,
+                token: secrets().get('GITLAB_TOKEN') ?? '',
+                repo,
+                folder,
+              }),
             notify: async (text) => {
               const webhook = secrets().get('NOTIFY_WEBHOOK_URL') ?? '';
               if (!webhook) {
@@ -2328,14 +2361,23 @@ async function route(req, res) {
     return sendJson(res, 200, store().importAll(body, body?.mode === 'replace' ? 'replace' : 'merge'));
   }
 
+  // The saved provider id, echoed even when no table entry matches it
+  // anymore: the page names the stale choice instead of silently showing
+  // another provider. The saved value is only ever rewritten by an
+  // explicit POST.
+  function savedProvider(config) {
+    const savedId = typeof config.provider === 'string' && config.provider ? config.provider : null;
+    return { savedId, provider: (savedId && getProvider(savedId)) ?? getProvider('openrouter') };
+  }
+
   if (req.method === 'GET' && pathname === '/api/config') {
     const config = loadConfig();
-    const provider = getProvider(config.provider) ?? getProvider('openrouter');
+    const { savedId, provider } = savedProvider(config);
     return sendJson(res, 200, {
       hasKey: Boolean(providerKey(provider)),
       requiresAccount: Boolean(provider.requiresAccount),
       hasAccount: Boolean(accountFor(provider, config, process.env)),
-      provider: provider.id,
+      provider: savedId ?? provider.id,
       model: config.model ?? null,
       workspace: config.workspace ?? '',
       version: VERSION,
@@ -2349,7 +2391,7 @@ async function route(req, res) {
   // skip compression; the page fetches this once at start.
   if (req.method === 'GET' && pathname === '/api/providers') {
     const config = loadConfig();
-    const provider = getProvider(config.provider) ?? getProvider('openrouter');
+    const { savedId, provider } = savedProvider(config);
     const providers = await Promise.all(
       PROVIDERS.map(async (entry) => ({
         ...publicView(
@@ -2361,7 +2403,7 @@ async function route(req, res) {
         available: entry.local ? await localProviderUp(entry) : true,
       })),
     );
-    return sendJson(res, 200, { provider: provider.id, providers });
+    return sendJson(res, 200, { provider: savedId ?? provider.id, providers });
   }
 
   if (req.method === 'POST' && pathname === '/api/config') {
@@ -2577,6 +2619,84 @@ async function route(req, res) {
       return sendJson(res, 200, { ok: true });
     } catch (error) {
       return sendJson(res, 500, { error: scrubSecrets(String(error.message ?? error)) });
+    }
+  }
+
+  if (req.method === 'POST' && pathname === '/api/gitlab/connect') {
+    if (!requireToken(req, res)) return;
+    try {
+      const body = await readJson(req, 16 * 1024);
+      const token = typeof body?.token === 'string' ? body.token.trim() : '';
+      if (!token) return sendJson(res, 400, { error: 'Paste a GitLab token to connect.' });
+      if (token.length > 1024) return sendJson(res, 400, { error: 'That GitLab token is too long.' });
+      // Validate before saving, so a typo never replaces a working connection.
+      const client = createGitlab(token);
+      const viewer = await client.viewer();
+      secrets().set('GITLAB_TOKEN', token);
+      return sendJson(res, 200, { ok: true, viewer });
+    } catch (error) {
+      return sendJson(res, error.status ?? 502, { error: scrubSecrets(String(error.message ?? error)) });
+    }
+  }
+
+  if (req.method === 'DELETE' && pathname === '/api/gitlab') {
+    if (!requireToken(req, res)) return;
+    try {
+      secrets().remove('GITLAB_TOKEN');
+      return sendJson(res, 200, { ok: true });
+    } catch (error) {
+      return sendJson(res, 500, { error: scrubSecrets(String(error.message ?? error)) });
+    }
+  }
+
+  if (pathname === '/api/gitlab') {
+    if (!requireToken(req, res)) return;
+    const client = gitlab();
+    if (!client.hasToken) {
+      return sendJson(res, 400, {
+        error: 'No GitLab token is saved. Save a GITLAB_TOKEN in Secrets first.',
+      });
+    }
+    try {
+      const what = url.searchParams.get('what') ?? 'viewer';
+      const repo = url.searchParams.get('repo') ?? '';
+      if (what === 'viewer') return sendJson(res, 200, await client.viewer());
+      if (what === 'projects') return sendJson(res, 200, { items: await client.projects() });
+      if (what === 'project') return sendJson(res, 200, await client.project(repo));
+      return sendJson(res, 400, { error: `Unknown view "${what}".` });
+    } catch (error) {
+      return sendJson(res, error.status ?? 502, { error: scrubSecrets(String(error.message ?? error)) });
+    }
+  }
+
+  if (req.method === 'POST' && pathname === '/api/gitlab/clone') {
+    if (!requireToken(req, res)) return;
+    try {
+      const body = await readJson(req, 16 * 1024);
+      const token = secrets().get('GITLAB_TOKEN') ?? '';
+      if (!token) {
+        return sendJson(res, 400, { error: 'Save a GITLAB_TOKEN in Secrets before cloning.' });
+      }
+      const chatId = typeof body?.chat === 'string' && body.chat ? body.chat : null;
+      if (chatId && !CHAT_ID.test(chatId)) {
+        return sendJson(res, 400, { error: 'Missing or invalid chat id.' });
+      }
+      const requested = Object.prototype.hasOwnProperty.call(body ?? {}, 'workspace')
+        ? body.workspace
+        : undefined;
+      const sandbox = workspaceFor(chatId, requested);
+      if (!sandbox.isReady) {
+        return sendJson(res, 400, { error: 'No workspace folder is set. Choose one in Settings.' });
+      }
+      const result = await cloneGitlabRepo({
+        root: sandbox.root,
+        token,
+        repo: body?.repo,
+        folder: body?.folder,
+      });
+      return sendJson(res, 200, { ok: true, ...result });
+    } catch (error) {
+      return sendJson(res, error.status ?? 502, { error: scrubSecrets(String(error.message ?? error)) });
     }
   }
 

@@ -697,6 +697,34 @@ async function main() {
     }
   });
 
+  await check('a removed provider is unknown on every cloud route', async () => {
+    // Mistral was removed: Free mode covers Vibe/Studio only and API keys
+    // need billing activation, so it is not a free provider. The picker must
+    // not offer it and the chat and model routes must say unknown loudly.
+    const config = await (
+      await request(envWith(), { path: '/api/config', method: 'GET', origin: null, ip: null })
+    ).json();
+    assert.equal(
+      config.providers.some((entry) => entry.id === 'mistral'),
+      false,
+      'mistral is still offered',
+    );
+    assert.equal(config.serverKeys.includes('MISTRAL_API_KEY'), false);
+    const response = await request(envWith(), {
+      body: { ...chatBody, provider: 'mistral', model: 'mistral-small-latest' },
+    });
+    assert.equal(response.status, 400, 'a removed provider was sent');
+    assert.equal((await response.json()).error, 'bad_provider');
+    const models = await request(envWith(), {
+      path: '/api/models?provider=mistral',
+      method: 'GET',
+      origin: null,
+      ip: null,
+    });
+    assert.equal(models.status, 400, 'a removed provider still lists models');
+    assert.equal((await models.json()).error, 'bad_provider');
+  });
+
   await check('Cloudflare needs both a token and an account id', async () => {
     const env = envWith({
       OPENROUTER_API_KEY: '',

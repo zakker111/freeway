@@ -27,6 +27,12 @@ import { compactMessages } from '../lib/memory.mjs';
 import { cleanImages, isChatModel, isFreeModel, recentImages, toUpstreamMessage } from '../lib/models.mjs';
 import { withToolInstruction } from '../lib/tool-prompt.mjs';
 import { scrubSecrets } from '../lib/redact.mjs';
+import {
+  PROVIDERS as SHARED_PROVIDERS,
+  isAllowedModel,
+  freePlanLabel,
+  limitLines,
+} from '../lib/providers.mjs';
 
 const VERSION = '2.38.31-cloud';
 const UPSTREAM = 'https://openrouter.ai/api/v1';
@@ -228,235 +234,36 @@ function overRate(ip) {
 }
 
 // ------------------------------------------------------------- providers
-// Same policy as the desktop app: OpenRouter is verified by pricing; Groq and
-// Gemini are free *by plan*, so an allowlist stands in for pricing and a deny
-// list keeps billed models (Gemini Pro, Whisper, embeddings) out.
-export const PROVIDERS = {
-  openrouter: {
-    id: 'openrouter',
-    label: 'OpenRouter',
-    keyHint: 'sk-or-v1-…',
-    base: 'https://openrouter.ai/api/v1',
-    keyEnv: 'OPENROUTER_API_KEY',
-    keysUrl: 'https://openrouter.ai/settings/keys',
-    policy: 'pricing',
-    freePlan: 'standing-tier',
-    // The key reports what is left; there is no fixed plan number to print.
-    limits: { dynamic: true },
-    note: 'Free models only — every id is checked against live pricing.',
-  },
-  requesty: {
-    id: 'requesty',
-    label: 'Requesty',
-    keyHint: 'sk-…',
-    base: 'https://router.requesty.ai/v1',
-    keyEnv: 'REQUESTY_API_KEY',
-    keysUrl: 'https://app.requesty.ai/api-keys',
-    policy: 'allowlist',
-    freePlan: 'daily-quota',
-    limits: { perDay: 200 },
-    allow: [
-      /^(?:google\/gemma-4-31b-it|mistral\/leanstral-1-5|novita\/ling-3\.1-flash|nvidia\/muse-glimmer-30b|nvidia\/nemotron-3-nano-30b-a3b|nvidia\/nemotron-3-nano-omni-30b-a3b-reasoning|nvidia\/nemotron-3-ultra-550b-a55b|nvidia\/nemotron-3\.5-lightning-30b-a3b)$/i,
-    ],
-    deny: [/embed/i, /rerank/i, /image/i, /audio/i, /tts/i],
-    fallback: ['novita/ling-3.1-flash', 'nvidia/nemotron-3.5-lightning-30b-a3b', 'google/gemma-4-31b-it'],
-    note: 'Free plan: 200 requests a day on free models, no card. Free ids rotate, so only ids verified at $0 are offered.',
-  },
-  groq: {
-    id: 'groq',
-    label: 'Groq',
-    keyHint: 'gsk_…',
-    base: 'https://api.groq.com/openai/v1',
-    keyEnv: 'GROQ_API_KEY',
-    keysUrl: 'https://console.groq.com/keys',
-    policy: 'allowlist',
-    freePlan: 'daily-quota',
-    limits: { perMinute: 30, perDay: 1000 },
-    allow: [/^openai\/gpt-oss-/i, /^qwen\//i, /^llama-3\.[13]/i, /^moonshotai\//i],
-    deny: [/whisper/i, /tts/i, /guard/i, /embed/i, /vision-preview/i],
-    note: 'Free plan: about 30 requests/min, 1,000/day, no card. Groq (gsk_) is not xAI’s Grok.',
-  },
-  gemini: {
-    id: 'gemini',
-    label: 'Gemini (AI Studio)',
-    keyHint: 'AIza…',
-    base: 'https://generativelanguage.googleapis.com/v1beta/openai',
-    nativeBase: 'https://generativelanguage.googleapis.com/v1beta',
-    keyEnv: 'GEMINI_API_KEY',
-    keysUrl: 'https://aistudio.google.com/apikey',
-    policy: 'allowlist',
-    freePlan: 'daily-quota',
-    // Google sets these per model and moves them; no number is invented here.
-    limits: { note: 'Per-model limits live in AI Studio; Google changes them per model.' },
-    allow: [/flash/i, /gemma/i],
-    deny: [/\bpro\b/i, /image/i, /imagen/i, /tts/i, /embed/i, /veo/i, /audio/i],
-    note: 'Free plan. Pro and media models are excluded, so a billed key cannot spend here.',
-  },
-  mistral: {
-    id: 'mistral',
-    label: 'Mistral AI',
-    keyHint: 'your Mistral key',
-    base: 'https://api.mistral.ai/v1',
-    keyEnv: 'MISTRAL_API_KEY',
-    keysUrl: 'https://console.mistral.ai/api-keys',
-    policy: 'allowlist',
-    freePlan: 'daily-quota',
-    limits: { note: 'Rate-limited per key; Mistral publishes no fixed number.' },
-    allow: [/^mistral-small/i, /^ministral-/i, /^open-mistral/i, /^open-mixtral/i],
-    deny: [/large/i, /medium/i, /embed/i, /moderation/i, /ocr/i, /audio/i, /voxtral/i],
-    fallback: ['mistral-small-latest', 'ministral-8b-latest', 'open-mistral-nemo'],
-    note: 'Free "Experiment" plan: no card, rate-limited per key. Small and ministral models only.',
-  },
-  cohere: {
-    id: 'cohere',
-    label: 'Cohere',
-    keyHint: 'your Cohere trial key',
-    base: 'https://api.cohere.ai/compatibility/v1',
-    keyEnv: 'COHERE_API_KEY',
-    keysUrl: 'https://dashboard.cohere.com/api-keys',
-    policy: 'allowlist',
-    freePlan: 'monthly-quota',
-    limits: { perMinute: 20, perMonth: 1000 },
-    allow: [/^command-/i, /^c4ai-aya/i, /^north-/i, /^tiny-aya/i],
-    deny: [/embed/i, /rerank/i, /transcribe/i, /audio/i],
-    fallback: ['command-a-03-2025', 'command-r7b-12-2024', 'command-r-plus-08-2024'],
-    note: 'Trial key: 1,000 calls a month, 20 requests/min, no card.',
-  },
-  sambanova: {
-    id: 'sambanova',
-    label: 'SambaNova',
-    keyHint: 'your SambaNova key',
-    base: 'https://api.sambanova.ai/v1',
-    keyEnv: 'SAMBANOVA_API_KEY',
-    keysUrl: 'https://cloud.sambanova.ai/apis',
-    policy: 'allowlist',
-    freePlan: 'daily-quota',
-    limits: { perMinute: 20, perDayPerModel: 20 },
-    allow: [/llama/i, /deepseek/i, /gpt-oss/i, /gemma/i, /qwen/i],
-    deny: [/embed/i, /whisper/i, /rerank/i, /guard/i],
-    fallback: ['Meta-Llama-3.3-70B-Instruct', 'gpt-oss-120b'],
-    note: 'Free plan without a payment method: 20 requests/min, 20/day per model.',
-  },
-  aionlabs: {
-    id: 'aionlabs',
-    label: 'Aion Labs',
-    keyHint: 'your Aion Labs key',
-    base: 'https://api.aionlabs.ai/v1',
-    keyEnv: 'AION_API_KEY',
-    keysUrl: 'https://www.aionlabs.ai/',
-    policy: 'allowlist',
-    freePlan: 'daily-quota',
-    limits: { perMinute: 15, tokensPerDay: 20000 },
-    allow: [/^aion-labs\//i],
-    deny: [/image/i, /video/i, /embed/i, /tts/i, /audio/i],
-    fallback: ['aion-labs/aion-3.5-mini', 'aion-labs/aion-2.0'],
-    note: 'Free plan: 15 requests/min, 20,000 tokens a day, no card. Roleplay and storytelling models — small daily quota.',
-  },
-  zai: {
-    id: 'zai',
-    label: 'Z.AI',
-    keyHint: 'your Z.AI key',
-    base: 'https://api.z.ai/api/paas/v4',
-    keyEnv: 'ZAI_API_KEY',
-    keysUrl: 'https://z.ai/model-api',
-    policy: 'allowlist',
-    freePlan: 'standing-tier',
-    limits: { note: 'GLM-4.7-Flash is free; the free Flash tier is concurrency-limited.' },
-    allow: [/^glm-4\.7-flash$/i],
-    deny: [/large/i, /max/i, /plus/i, /air/i, /flashx/i, /vision/i, /image/i, /video/i, /embed/i, /ocr/i, /audio/i],
-    fallback: ['glm-4.7-flash'],
-    note: 'GLM-4.7-Flash is free, with 200K context and 128K output. Only that Flash id is offered; paid GLM models are refused.',
-  },
-  freeai: {
-    id: 'freeai',
-    label: 'Free.ai',
-    keyHint: 'sk-free-…',
-    base: 'https://api.free.ai/v1',
-    // Free.ai answers at /v1/chat/, not /v1/chat/completions.
-    chatPath: '/chat/',
-    keyEnv: 'FREEAI_API_KEY',
-    keysUrl: 'https://free.ai/signup/?next=/account/?tab=api',
-    policy: 'allowlist',
-    freePlan: 'daily-quota',
-    limits: { perMinute: 60, tokensPerDay: 30000, perMonth: 1000 },
-    allow: [/^qwen[\w.-]*$/i],
-    // External ids are namespaced with a slash and cost purchased credits.
-    deny: [/\//, /premium/i, /image/i, /video/i, /tts/i, /whisper/i, /embed/i, /audio/i, /music/i, /ocr/i, /translat/i, /upscal/i],
-    fallback: ['qwen7b'],
-    note: 'Free plan: 30,000 tokens a day, 60 requests/min, no card. Only the self-hosted Qwen chat model is offered; external GPT, Claude and Gemini ids spend purchased credits.',
-  },
-  cloudflare: {
-    id: 'cloudflare',
-    label: 'Cloudflare Workers AI',
-    keyHint: 'your Cloudflare API token',
-    base: 'https://api.cloudflare.com/client/v4/accounts/{account}/ai/v1',
-    keyEnv: 'CLOUDFLARE_API_TOKEN',
-    accountEnv: 'CLOUDFLARE_ACCOUNT_ID',
-    requiresAccount: true,
-    accountHint: '32-character Account ID from the Cloudflare dashboard',
-    keysUrl: 'https://dash.cloudflare.com/profile/api-tokens',
-    policy: 'allowlist',
-    freePlan: 'daily-quota',
-    limits: { note: '10,000 Neurons/day; the free allowance resets at 00:00 UTC.' },
-    allow: [/^@cf\/(openai\/gpt-oss-|meta\/llama-3\.[123]|qwen\/qwen3|zai-org\/glm-4\.7-flash|google\/gemma-4|mistralai\/mistral-small)/i],
-    deny: [/embed/i, /rerank/i, /whisper/i, /tts/i, /audio/i, /image/i, /video/i],
-    fallback: ['@cf/openai/gpt-oss-120b', '@cf/meta/llama-3.3-70b-instruct-fp8-fast', '@cf/qwen/qwen3.8-27b'],
-    note: 'Free Workers AI allocation: 10,000 Neurons/day, no card. Cloudflare needs both an API token and the account ID; both stay on this machine.',
-  },
-  ovh: {
-    id: 'ovh',
-    label: 'OVHcloud (no key)',
-    keyHint: 'no key — OVHcloud’s public endpoint',
-    base: 'https://oai.endpoints.kepler.ai.cloud.ovh.net/v1',
-    keyEnv: '',
-    keysUrl: 'https://endpoints.ai.cloud.ovh.net/',
-    policy: 'allowlist',
-    freePlan: 'anonymous',
-    limits: { perMinutePerModel: 2, note: 'Public demo: no account and no card.' },
-    anonymous: true,
-    allow: [/^Meta-Llama-/i, /^Mistral-/i, /^Qwen\d/i, /^gpt-oss-/i],
-    deny: [/embed/i, /guard/i, /bge/i, /whisper/i, /tts/i, /diffusion/i],
-    fallback: ['Meta-Llama-3_3-70B-Instruct', 'gpt-oss-120b', 'Mistral-Small-3.2-24B-Instruct-2506'],
-    note: 'No account, no key: a public demo endpoint, 2 requests a minute per model. Good for a quick test, not a long conversation.',
-  },
-};
-
-const FREE_PLAN_LABELS = {
-  'standing-tier': 'free · always',
-  'daily-quota': 'free · daily quota',
-  'monthly-quota': 'free · monthly quota',
-  anonymous: 'free · no key',
-  local: 'free · local',
-};
-
-function freePlanLabel(plan) {
-  return FREE_PLAN_LABELS[plan] ?? 'free plan';
+// Single source of truth: the table lives in lib/providers.mjs. This file
+// keeps only the adapter below, the public list, and the per-request URL
+// helpers — policy, plans, patterns and notes exist exactly once.
+// Desktop field names are aliased to the ones the Worker code already uses
+// (keyName -> keyEnv, baseUrl -> base, freePolicy -> policy, fallbackModels
+// -> fallback), so nothing else in this file changes. Ollama stays
+// desktop-only: a Worker cannot reach 127.0.0.1.
+function adaptProvider(provider) {
+  return {
+    ...provider,
+    keyEnv: provider.keyName,
+    base: provider.baseUrl,
+    policy: provider.freePolicy,
+    fallback: provider.fallbackModels,
+  };
 }
 
-const withThousands = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-
-function limitLines(provider) {
-  const limits = provider?.limits ?? {};
-  if (provider?.local || limits.local) return ['Runs on this machine — no request cap.'];
-  if (limits.dynamic) return ['Reported by the key; the header pill shows what is left.'];
-  const lines = [];
-  if (limits.perMinute) lines.push(`${withThousands(limits.perMinute)} requests/min`);
-  if (limits.perMinutePerModel) {
-    lines.push(`${withThousands(limits.perMinutePerModel)} requests/min per model`);
-  }
-  if (limits.perDay) lines.push(`${withThousands(limits.perDay)} requests/day`);
-  if (limits.perDayPerModel) {
-    lines.push(`${withThousands(limits.perDayPerModel)} requests/day per model`);
-  }
-  if (limits.perMonth) lines.push(`${withThousands(limits.perMonth)} requests/month`);
-  if (limits.tokensPerDay) lines.push(`${withThousands(limits.tokensPerDay)} tokens/day`);
-  if (limits.note) lines.push(limits.note);
-  if (lines.length === 0) lines.push('No published request numbers; the provider sets the cap.');
-  return lines;
-}
+/** The shared table minus Ollama, with the field names the Worker uses. */
+export const PROVIDERS = Object.fromEntries(
+  SHARED_PROVIDERS.filter((provider) => !provider.local).map((provider) => [provider.id, adaptProvider(provider)]),
+);
 
 function getProvider(id) {
   return Object.prototype.hasOwnProperty.call(PROVIDERS, id) ? PROVIDERS[id] : null;
+}
+
+/** Same gate as before: pricing is decided by the live catalog, not patterns. */
+function isAllowed(provider, id) {
+  if (provider.freePolicy === 'pricing') return true;
+  return isAllowedModel(provider, id);
 }
 
 function providerList() {
@@ -488,12 +295,6 @@ function modelsUrlFor(provider, env, account = '') {
 
 function chatUrlFor(provider, env, account = '') {
   return `${baseFor(provider, env, account)}${provider.chatPath ?? '/chat/completions'}`;
-}
-
-function isAllowed(provider, id) {
-  if (provider.policy === 'pricing') return true;
-  if (provider.deny?.some((pattern) => pattern.test(id))) return false;
-  return Boolean(provider.allow?.length) && provider.allow.some((pattern) => pattern.test(id));
 }
 
 // A turn may try at most three models, all from the same provider. This is a
@@ -1150,8 +951,7 @@ async function handle(request, env, ctx) {
         const { source } = resolveKey(request, env, getProvider('openrouter'));
         // Which providers already have a deployment key: the page must not ask
         // for a pasted key that the Worker can supply itself.
-        const serverKeys = Object.values(PROVIDERS)
-          .filter(
+        const serverKeys = Object.values(PROVIDERS).filter(
             (provider) =>
               String(env?.[provider.keyEnv] ?? '').trim() &&
               (!provider.accountEnv || String(env?.[provider.accountEnv] ?? '').trim()),
