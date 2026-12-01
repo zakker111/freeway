@@ -4552,7 +4552,7 @@ globalThis.FreewayFallbackNote = {
           body.classList.toggle("hidden", key !== tab);
         }
         if (tab === "files") refreshFiles();
-        if (tab === "github") githubPanel.refresh();
+        if (tab === "github") refreshGithub();
         if (tab === "preview" && discover) openPreview();
         if (tab === "status") refreshStatus();
       }
@@ -5604,16 +5604,15 @@ globalThis.FreewayFallbackNote = {
         }
       }
 
-      // The GitHub rail: one descriptor names its elements, its URLs and its list
-      // row, so connect, disconnect, refresh and clone live in one closure.
-      function cloneButton(item, clone) {
-        const button = document.createElement("button");
-        button.type = "button";
-        button.className = "mini";
-        button.textContent = "Clone";
-        button.title = `Clone ${item.fullName} into the workspace`;
-        button.addEventListener("click", () => void clone(item.fullName, button));
-        return button;
+      // The GitHub rail: the token form, the repository list and the clone flow
+      // in one set of functions, so the three buttons cannot drift apart.
+      function setGithubConnected(connected) {
+        $("ghConnect").hidden = connected;
+        $("ghConnected").hidden = !connected;
+        if (!connected) {
+          $("ghRepoBox").hidden = true;
+          state.ghRepo = "";
+        }
       }
 
       function githubRow(repo, clone) {
@@ -5631,142 +5630,116 @@ globalThis.FreewayFallbackNote = {
         open.append(kind, name);
         open.title = repo.description || repo.fullName;
         open.addEventListener("click", () => openRepo(repo.fullName));
-        row.append(open, cloneButton(repo, clone));
+        const cloneButton = document.createElement("button");
+        cloneButton.type = "button";
+        cloneButton.className = "mini";
+        cloneButton.textContent = "Clone";
+        cloneButton.title = `Clone ${repo.fullName} into the workspace`;
+        cloneButton.addEventListener("click", () => void clone(repo.fullName, cloneButton));
+        row.append(open, cloneButton);
         return row;
       }
 
-      function createGitPanel(host) {
-        const el = (suffix) => $(host.prefix + suffix);
-
-        function setConnected(connected) {
-          el("Connect").hidden = connected;
-          el("Connected").hidden = !connected;
-          if (!connected && host.onDisconnected) host.onDisconnected();
+      async function connectGithub() {
+        const input = $("ghToken");
+        const token = input.value.trim();
+        const status = $("ghStatus");
+        if (!token) {
+          status.textContent = "Paste a GitHub token first.";
+          input.focus();
+          return;
         }
-
-        async function connect() {
-          const input = el("Token");
-          const token = input.value.trim();
-          const status = el("Status");
-          if (!token) {
-            status.textContent = `Paste a ${host.label} token first.`;
-            input.focus();
-            return;
-          }
-          const button = el("ConnectBtn");
-          button.disabled = true;
-          button.textContent = "Connecting…";
-          status.textContent = `Checking the token with ${host.label}…`;
-          try {
-            await api(host.connectUrl, {
-              method: "POST",
-              body: JSON.stringify({ token }),
-            });
-            input.value = "";
-            setStatus(`${host.label} connected`);
-            await refresh();
-          } catch (error) {
-            status.textContent = error.message;
-          } finally {
-            button.disabled = false;
-            button.textContent = `Connect ${host.label}`;
-          }
+        const button = $("ghConnectBtn");
+        button.disabled = true;
+        button.textContent = "Connecting…";
+        status.textContent = "Checking the token with GitHub…";
+        try {
+          await api("/api/github/connect", {
+            method: "POST",
+            body: JSON.stringify({ token }),
+          });
+          input.value = "";
+          setStatus("GitHub connected");
+          await refreshGithub();
+        } catch (error) {
+          status.textContent = error.message;
+        } finally {
+          button.disabled = false;
+          button.textContent = "Connect GitHub";
         }
-
-        async function disconnect() {
-          const ok = await askConfirm(
-            `Disconnect ${host.label}? The saved token will be deleted from this computer.`,
-            `Disconnect ${host.label}`,
-            "Disconnect",
-          );
-          if (!ok) return;
-          try {
-            await api(host.disconnectUrl, { method: "DELETE" });
-            el(host.listSuffix).textContent = "";
-            el("Token").value = "";
-            setConnected(false);
-            el("Status").textContent = host.idle;
-            setStatus(`${host.label} disconnected`);
-          } catch (error) {
-            el("Status").textContent = error.message;
-          }
-        }
-
-        async function cloneInto(fullName, button) {
-          const suggested = fullName.split("/").pop() || host.folder;
-          const answer = await askPrompt(`Clone ${fullName} into a new folder`, suggested, host.cloneTitle);
-          if (answer === null) return;
-          const folder = answer.trim();
-          if (!folder) return setStatus("a clone folder is required");
-          button.disabled = true;
-          button.textContent = "Cloning…";
-          try {
-            const result = await api(host.cloneUrl, {
-              method: "POST",
-              body: JSON.stringify({
-                repo: fullName,
-                folder,
-                chat: state.threadId,
-                workspace: state.workspacePath,
-              }),
-            });
-            setStatus(`cloned ${fullName} into /${result.folder}`);
-            refreshFiles();
-          } catch (error) {
-            setStatus(error.message);
-          } finally {
-            button.disabled = false;
-            button.textContent = "Clone";
-          }
-        }
-
-        async function refresh() {
-          const status = el("Status");
-          const list = el(host.listSuffix);
-          list.textContent = "";
-          try {
-            const me = await api(host.viewerUrl);
-            const data = await api(host.listUrl);
-            setConnected(true);
-            status.textContent = `Connected as @${me.login}`;
-            for (const item of data.items) list.appendChild(host.row(item, cloneInto));
-            if (data.items.length === 0) {
-              const note = document.createElement("p");
-              note.className = "fine";
-              note.textContent = host.empty;
-              list.appendChild(note);
-            }
-          } catch (error) {
-            setConnected(false);
-            // A 400 is the route's missing-secret answer; every other failure keeps
-            // its own message.
-            status.textContent =
-              error?.status === 400 ? host.idle : String(error?.message ?? error);
-          }
-        }
-
-        return { connect, disconnect, refresh };
       }
 
-      const githubPanel = createGitPanel({
-        label: "GitHub",
-        prefix: "gh",
-        listSuffix: "Repos",
-        viewerUrl: "/api/github?what=viewer",
-        listUrl: "/api/github?what=repos",
-        connectUrl: "/api/github/connect",
-        disconnectUrl: "/api/github",
-        cloneUrl: "/api/github/clone",
-        folder: "repo",
-        cloneTitle: "Clone repository",
-        empty: "The token cannot see any repositories.",
-        idle: "Connect GitHub to see your repositories.",
-        row: githubRow,
-        onDisconnected: () => {
-          $("ghRepoBox").hidden = true;
-          state.ghRepo = "";
-        },
-      });
+      async function disconnectGithub() {
+        const ok = await askConfirm(
+          "Disconnect GitHub? The saved token will be deleted from this computer.",
+          "Disconnect GitHub",
+          "Disconnect",
+        );
+        if (!ok) return;
+        try {
+          await api("/api/github", { method: "DELETE" });
+          $("ghRepos").textContent = "";
+          $("ghToken").value = "";
+          setGithubConnected(false);
+          $("ghStatus").textContent = "Connect GitHub to see your repositories.";
+          setStatus("GitHub disconnected");
+        } catch (error) {
+          $("ghStatus").textContent = error.message;
+        }
+      }
+
+      async function cloneInto(fullName, button) {
+        const suggested = fullName.split("/").pop() || "repo";
+        const answer = await askPrompt(`Clone ${fullName} into a new folder`, suggested, "Clone repository");
+        if (answer === null) return;
+        const folder = answer.trim();
+        if (!folder) return setStatus("a clone folder is required");
+        button.disabled = true;
+        button.textContent = "Cloning…";
+        try {
+          const result = await api("/api/github/clone", {
+            method: "POST",
+            body: JSON.stringify({
+              repo: fullName,
+              folder,
+              chat: state.threadId,
+              workspace: state.workspacePath,
+            }),
+          });
+          setStatus(`cloned ${fullName} into /${result.folder}`);
+          refreshFiles();
+        } catch (error) {
+          setStatus(error.message);
+        } finally {
+          button.disabled = false;
+          button.textContent = "Clone";
+        }
+      }
+
+      async function refreshGithub() {
+        const status = $("ghStatus");
+        const list = $("ghRepos");
+        list.textContent = "";
+        try {
+          const me = await api("/api/github?what=viewer");
+          const data = await api("/api/github?what=repos");
+          setGithubConnected(true);
+          status.textContent = `Connected as @${me.login}`;
+          for (const item of data.items) list.appendChild(githubRow(item, cloneInto));
+          if (data.items.length === 0) {
+            const note = document.createElement("p");
+            note.className = "fine";
+            note.textContent = "The token cannot see any repositories.";
+            list.appendChild(note);
+          }
+        } catch (error) {
+          setGithubConnected(false);
+          // A 400 is the route's missing-secret answer; every other failure keeps
+          // its own message.
+          status.textContent =
+            error?.status === 400 ? "Connect GitHub to see your repositories." : String(error?.message ?? error);
+        }
+      }
 
       async function openRepo(fullName) {
         state.ghRepo = fullName;
@@ -7615,14 +7588,14 @@ globalThis.FreewayFallbackNote = {
         clearAttachment();
         setStatus("image removed");
       });
-      $("ghConnectBtn").addEventListener("click", githubPanel.connect);
+      $("ghConnectBtn").addEventListener("click", connectGithub);
       $("ghToken").addEventListener("keydown", (event) => {
         if (event.key === "Enter") {
           event.preventDefault();
-          githubPanel.connect();
+          connectGithub();
         }
       });
-      $("ghDisconnect").addEventListener("click", githubPanel.disconnect);
+      $("ghDisconnect").addEventListener("click", disconnectGithub);
       $("sendBtn").addEventListener("click", submit);
       $("stopBtn").addEventListener("click", stop);
       $("queueFlush").addEventListener("click", flushQueue);
