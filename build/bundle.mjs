@@ -78,6 +78,7 @@ const checkpointsMod = stripModule(read('lib/checkpoints.mjs'), 'lib/checkpoints
 const repairMod = stripModule(read('lib/repair.mjs'), 'lib/repair.mjs');
 const secretsMod = stripModule(read('lib/secrets.mjs'), 'lib/secrets.mjs');
 const githubMod = stripModule(read('lib/github.mjs'), 'lib/github.mjs');
+const gitRemoteMod = stripModule(read('lib/git-remote.mjs'), 'lib/git-remote.mjs');
 const githubCloneMod = stripModule(read('lib/github-clone.mjs'), 'lib/github-clone.mjs');
 const gitlabMod = stripModule(read('lib/gitlab.mjs'), 'lib/gitlab.mjs');
 const gitlabCloneMod = stripModule(read('lib/gitlab-clone.mjs'), 'lib/gitlab-clone.mjs');
@@ -116,6 +117,7 @@ collectNames(checkpointsMod.code, 'lib/checkpoints.mjs');
 collectNames(repairMod.code, 'lib/repair.mjs');
 collectNames(secretsMod.code, 'lib/secrets.mjs');
 collectNames(githubMod.code, 'lib/github.mjs');
+collectNames(gitRemoteMod.code, 'lib/git-remote.mjs');
 collectNames(githubCloneMod.code, 'lib/github-clone.mjs');
 collectNames(gitlabMod.code, 'lib/gitlab.mjs');
 collectNames(gitlabCloneMod.code, 'lib/gitlab-clone.mjs');
@@ -205,6 +207,7 @@ const imports = mergeImports([
   ...repairMod.imports,
   ...secretsMod.imports,
     ...githubMod.imports,
+    ...gitRemoteMod.imports,
     ...githubCloneMod.imports,
     ...commandsMod.imports,
     ...processesMod.imports,
@@ -325,6 +328,10 @@ ${secretsMod.code}
 /* --------------------------------------------------------- lib/github.mjs */
 
 ${githubMod.code}
+
+/* ------------------------------------------------------ lib/git-remote.mjs */
+
+${gitRemoteMod.code}
 
 /* --------------------------------------------------- lib/github-clone.mjs */
 
