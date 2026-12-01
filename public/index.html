@@ -1799,14 +1799,14 @@ globalThis.FreewayFallbackNote = {
       .fs-row .kind { width: 14px; color: var(--dim); font-size: 12px; }
       .fs-row .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .fs-row .size { font-size: 12px; color: var(--dim); }
-      .gh-repo { padding: 2px 5px 2px 0; gap: 4px; }
-      .gh-repo-open {
+      .git-repo { padding: 2px 5px 2px 0; gap: 4px; }
+      .git-repo-open {
         display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0;
         padding: 6px 4px 6px 9px; border: 0; background: transparent;
         box-shadow: none; color: var(--text); font: inherit; text-align: left;
       }
-      .gh-repo-open:hover { color: var(--accent-strong); }
-      .gh-repo .mini { flex: 0 0 auto; padding: 3px 7px; font-size: 12px; }
+      .git-repo-open:hover { color: var(--accent-strong); }
+      .git-repo .mini { flex: 0 0 auto; padding: 3px 7px; font-size: 12px; }
       .fs-editor { display: flex; flex-direction: column; gap: 6px; flex: 1; min-height: 0; }
       .fs-editor.hidden { display: none; }
       .fs-editor textarea {
@@ -2755,7 +2755,7 @@ globalThis.FreewayFallbackNote = {
           <div class="rail-row">
             <button class="mini" id="glConnectBtn" type="button">Connect GitLab</button>
             <a class="mini" id="glTokenLink"
-               href="https://gitlab.com/-/user_settings/personal_access_tokens?name=Freeway&scopes=read_api,read_repository,write_repository"
+               href="https://gitlab.com/-/user_settings/personal_access_tokens?name=Freeway&scopes=read_api,read_repository"
                target="_blank" rel="noreferrer">Create token ↗</a>
           </div>
         </div>
@@ -5647,13 +5647,17 @@ globalThis.FreewayFallbackNote = {
 
       function githubRow(repo, clone) {
         const row = document.createElement("div");
-        row.className = "fs-row gh-repo";
+        row.className = "fs-row git-repo";
         const open = document.createElement("button");
         open.type = "button";
-        open.className = "gh-repo-open";
-        open.innerHTML =
-          `<span class="kind">${repo.private ? "▪" : "▸"}</span>` +
-          `<span class="name">${escapeHtml(repo.fullName)}</span>`;
+        open.className = "git-repo-open";
+        const kind = document.createElement("span");
+        kind.className = "kind";
+        kind.textContent = repo.private ? "▪" : "▸";
+        const name = document.createElement("span");
+        name.className = "name";
+        name.textContent = repo.fullName;
+        open.append(kind, name);
         open.title = repo.description || repo.fullName;
         open.addEventListener("click", () => openRepo(repo.fullName));
         row.append(open, cloneButton(repo, clone));
@@ -5662,7 +5666,7 @@ globalThis.FreewayFallbackNote = {
 
       function gitlabRow(project, clone) {
         const row = document.createElement("div");
-        row.className = "fs-row gh-repo";
+        row.className = "fs-row git-repo";
         const name = document.createElement("span");
         name.className = "name";
         name.textContent = project.fullName;
@@ -5694,12 +5698,11 @@ globalThis.FreewayFallbackNote = {
           button.textContent = "Connecting…";
           status.textContent = `Checking the token with ${host.label}…`;
           try {
-            const result = await api(host.connectUrl, {
+            await api(host.connectUrl, {
               method: "POST",
               body: JSON.stringify({ token }),
             });
             input.value = "";
-            status.textContent = `Connected as @${result.viewer?.login ?? "you"}`;
             setStatus(`${host.label} connected`);
             await refresh();
           } catch (error) {
@@ -5775,11 +5778,10 @@ globalThis.FreewayFallbackNote = {
             }
           } catch (error) {
             setConnected(false);
-            const message = String(error?.message ?? error);
-            // Both clients word a missing secret differently; neither is worth showing.
-            status.textContent = /not connected|no (github|gitlab) token/i.test(message)
-              ? host.idle
-              : message;
+            // A 400 is the route's missing-secret answer; every other failure keeps
+            // its own message.
+            status.textContent =
+              error?.status === 400 ? host.idle : String(error?.message ?? error);
           }
         }
 

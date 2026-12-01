@@ -589,7 +589,6 @@ const GIT_ROUTE_HOSTS = {
     views: {
       viewer: (client) => client.viewer(),
       projects: async (client) => ({ items: await client.projects() }),
-      project: (client, query) => client.project(query.repo),
     },
   },
 };
