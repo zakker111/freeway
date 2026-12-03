@@ -545,6 +545,23 @@ async function main() {
     assert.equal((await denied.json()).error, 'visitor_budget');
   });
 
+  await check('a budget insert with no row count is refused, not allowed', async () => {
+    // D1 reports meta.changes; a response that omits it used to read as "one
+    // turn allowed", which would hand out unlimited shared-key turns.
+    const blindDb = {
+      prepare: () => ({
+        run: async () => ({ success: true, meta: {} }),
+        bind: () => ({
+          run: async () => ({ success: true, meta: {} }),
+          all: async () => ({ results: [] }),
+        }),
+      }),
+    };
+    const response = await request(envWith({ DB: blindDb }), { body: chatBody });
+    assert.equal(response.status, 429, 'a blind budget insert was treated as a turn');
+    assert.equal((await response.json()).error, 'visitor_budget');
+  });
+
   await check('a visitor on their own key is not fenced or budgeted', async () => {
     const env = envWith({ OPENROUTER_API_KEY: '', VISITOR_DAILY_LIMIT: '1' });
     for (let i = 0; i < 3; i += 1) {

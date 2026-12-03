@@ -128,10 +128,22 @@ if (versions !== null) {
   }
   // The GitHub release body is the `## <version>` section, so a row without one
   // publishes the generic "See VERSIONS.md." notes instead of the changelog.
-  if (new RegExp(`^## ${escaped}(?: —|\\s|$)`, 'm').test(versions)) {
-    pass(`VERSIONS.md has a ${version} section`);
-  } else {
+  const lines = versions.split('\n');
+  const heading = new RegExp(`^## ${escaped}(?: —|\\s|$)`);
+  const start = lines.findIndex((line) => heading.test(line));
+  if (start === -1) {
     fail('VERSIONS.md', `a "## ${version} — <date>" section`, 'no matching section');
+  } else {
+    // The release job takes everything up to the next `##` heading as the notes
+    // body, and an empty one still published the generic text, so the heading
+    // alone is not enough.
+    let end = start + 1;
+    while (end < lines.length && !/^## /.test(lines[end])) end += 1;
+    if (lines.slice(start + 1, end).join('\n').trim()) {
+      pass(`VERSIONS.md has a ${version} section with notes`);
+    } else {
+      fail('VERSIONS.md', `notes under the ${version} section`, 'the section body is empty');
+    }
   }
 }
 

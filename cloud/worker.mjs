@@ -503,7 +503,10 @@ async function takeBudget(env, request) {
   )
     .bind(day, ip, limit)
     .run();
-  const changes = Number(result?.meta?.changes ?? result?.changes ?? 1);
+  // D1 always reports the row count here. Without one the insert cannot be
+  // confirmed, and treating that as "one turn allowed" is what let a database
+  // that answers in an unexpected shape hand out unlimited shared-key turns.
+  const changes = Number(result?.meta?.changes ?? result?.changes ?? 0);
   if (!Number.isFinite(changes) || changes <= 0) {
     const { used } = await budgetRow(env, ip);
     return { ok: false, used, limit };
@@ -545,7 +548,7 @@ function sseFrame(data) {
  * first byte cannot change the status any more, so they travel as an `error`
  * frame the page can render in place.
  */
-function streamAnswer(upstream, { model, started, source, provider, fallbackFrom, retriedFrom, fallbackRetryAfterMs, memory }) {
+function streamAnswer(upstream, { model, started, source, provider, retriedFrom, fallbackRetryAfterMs, memory }) {
   let modelSeen = model;
   let usage = null;
   return new Response(
@@ -586,7 +589,6 @@ function streamAnswer(upstream, { model, started, source, provider, fallbackFrom
               ms: Date.now() - started,
               keySource: source,
               provider,
-              fallbackFrom,
               retriedFrom,
               ...(fallbackRetryAfterMs ? { fallbackRetryAfterMs } : {}),
             }),
@@ -618,9 +620,8 @@ function streamAnswer(upstream, { model, started, source, provider, fallbackFrom
         'x-accel-buffering': 'no',
         'x-content-type-options': 'nosniff',
         'referrer-policy': 'no-referrer',
-        // The page picks a provider; a fallback answer says who actually replied.
+        // The page picks a provider; this says which one answered.
         'x-answer-provider': provider ?? '',
-        ...(fallbackFrom ? { 'x-fallback-from': fallbackFrom } : {}),
         ...(retriedFrom ? { 'x-retried-from': retriedFrom } : {}),
         ...(fallbackRetryAfterMs ? { 'x-fallback-retry-after-ms': String(fallbackRetryAfterMs) } : {}),
         ...(memory?.compacted
@@ -862,11 +863,10 @@ async function handleChat(request, env) {
   }
 
   if (!upstream) return failure ?? publicError(502, 'upstream_unreachable', 'No free provider answered.');
-  const fallbackFrom = used.provider.id === provider.id ? null : provider.id;
   const retriedFrom = used.model === wanted ? null : wanted;
   // The page cools the preferred model and counts it down in the composer,
-  // so a fallback answer carries the failed attempt's own delay with it.
-  const fallbackRetryAfterMs = fallbackFrom || retriedFrom ? firstFallbackMs || 0 : 0;
+  // so a retried answer carries the failed attempt's own delay with it.
+  const fallbackRetryAfterMs = retriedFrom ? firstFallbackMs || 0 : 0;
 
   if (streamRequested) {
     return streamAnswer(upstream, {
@@ -874,7 +874,6 @@ async function handleChat(request, env) {
       started,
       source: used.source,
       provider: used.provider.id,
-      fallbackFrom,
       retriedFrom,
       fallbackRetryAfterMs,
       memory,
@@ -906,7 +905,6 @@ async function handleChat(request, env) {
     text: answer,
     model: payload?.model ?? used.model,
     provider: used.provider.id,
-    fallbackFrom,
     retriedFrom,
     ...(fallbackRetryAfterMs ? { fallbackRetryAfterMs } : {}),
     usage: payload?.usage ?? null,
