@@ -2444,6 +2444,10 @@ async function route(req, res) {
       requiresAccount: Boolean(provider.requiresAccount),
       hasAccount: Boolean(accountFor(provider, config, process.env)),
       provider: savedId ?? provider.id,
+      // The saved id can outlive its provider entry. Say which case this is,
+      // so the page need not assume the flags above describe the saved id.
+      savedProvider: savedId,
+      savedProviderAvailable: !savedId || Boolean(getProvider(savedId)),
       model: config.model ?? null,
       workspace: config.workspace ?? '',
       version: VERSION,
@@ -2469,7 +2473,12 @@ async function route(req, res) {
         available: entry.local ? await localProviderUp(entry) : true,
       })),
     );
-    return sendJson(res, 200, { provider: savedId ?? provider.id, providers });
+    return sendJson(res, 200, {
+      provider: savedId ?? provider.id,
+      savedProvider: savedId,
+      savedProviderAvailable: !savedId || Boolean(getProvider(savedId)),
+      providers,
+    });
   }
 
   if (req.method === 'POST' && pathname === '/api/config') {

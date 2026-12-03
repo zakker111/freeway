@@ -342,8 +342,10 @@ conversation to another service. Switch provider yourself if you want a differen
 the selected provider the app can still retry another free model, and nothing is streamed
 until a model accepts, so you either get one clean answer or one honest error.
 
-Each new provider has a real free tier with no card: Cohere's trial key (1,000 calls/month,
-20 requests/min) and SambaNova's no-payment tier (20 requests/min, 20/day per model). Those caps
+Each new provider has a real free tier: Cohere's trial key (1,000 calls/month,
+20 requests/min) and SambaNova's no-payment tier (20 requests/min, 20/day per model) — though
+Cohere does not confirm that no card is needed, and SambaNova's plans page asks for a payment
+method first. Those caps
 are deliberately small — they are useful for a quick test, not all-day drivers.
 
 ### Counts you can see
@@ -651,8 +653,9 @@ for the desktop and hosted-cloud data flows.
 
 ## Get your API keys
 
-Everything here runs on free tiers; none of the supported providers needs a card for the
-models this app will send.
+Everything here runs on free tiers; for most supported providers no card is needed for the
+models this app will send, though OpenRouter, Cohere and SambaNova do not document that for
+every account. The picker note for each provider says what is confirmed.
 
 | Provider | Create the key at | Looks like | What stays free |
 |---|---|---|---|

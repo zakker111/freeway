@@ -6883,6 +6883,8 @@ globalThis.FreewayFallbackNote = {
         updateModeUi();
         state.threadId = thread.id;
         setActiveThread(thread.id);
+        // A fallback notice names a turn from the chat that is being left.
+        clearFallbackNote();
         claimLegacyFiles(thread.id);
         clearPreview();
         resetFileEditor();
@@ -7189,6 +7191,8 @@ globalThis.FreewayFallbackNote = {
         saveThread();
         state.provider = id;
         state.threadId = newId();
+        // A new provider starts a new chat; the old notice names its turn.
+        clearFallbackNote();
         setActiveThread(state.threadId);
         localStorage.setItem('orc.provider', id);
         // Conversations are provider-specific: a Groq model cannot continue an
@@ -7431,6 +7435,8 @@ globalThis.FreewayFallbackNote = {
         if (state.busy && state.abort) state.abort.abort();
         if (state.messages.length || Object.keys(readFiles()).length) saveThread();
         clearAttachment();
+        // A fallback notice names a turn from the chat that is being left.
+        clearFallbackNote();
         state.threadId = newId();
         setActiveThread(state.threadId);
         state.messages = [];
@@ -9527,7 +9533,7 @@ globalThis.FreewayFallbackNote = {
     const cloud = panel.id === 'settingsDialog';
     const tips = cloud
       ? [
-          { text: 'The provider key stays in this tab; use the key button, never chat.', focus: '#keyBtn' },
+          { text: 'The provider key stays in this tab; use the quota pill, never chat.', focus: '#quota' },
           { text: 'Workspace tools read and write browser files. Off means chat only.', focus: '#settingTools' },
           { text: 'Auto-approve skips only the write_file card; everything else still asks.', focus: '#settingAutoApprove' },
           { text: 'The Chatty switch hides me only; chats and keys stay exactly where they are.', focus: '#settingChatty' },

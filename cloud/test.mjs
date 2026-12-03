@@ -293,6 +293,21 @@ async function main() {
     assert.equal(JSON.stringify(config).includes(KEY), false, 'the key leaked into /api/config');
   });
 
+  await check('a keyless deployment advertises no server key', async () => {
+    const response = await request(envWith({ OPENROUTER_API_KEY: '' }), {
+      path: '/api/config',
+      method: 'GET',
+      origin: null,
+      ip: null,
+    });
+    assert.equal(response.status, 200);
+    const config = await response.json();
+    assert.equal(config.hasKey, false, 'a keyless config claims a key');
+    assert.equal(config.acceptsBrowserKey, true, 'a keyless config refuses a browser key');
+    assert.deepEqual(config.serverKeys, [], 'a keyless config names a server key');
+    assert.equal(config.guard.deploymentKey, false, 'a keyless config reports a deployment key');
+  });
+
   await check('an audio-only free model is not offered in the chat picker', async () => {
     const response = await request(envWith(), {
       path: '/api/models?provider=openrouter',
@@ -327,6 +342,12 @@ async function main() {
     const body = await response.json();
     assert.equal(body.text, 'hello from the mock');
     assert.equal(lastChatBody.max_tokens, 1024, 'the shared key was allowed to spend 4096 tokens');
+    assert.equal(body.fallbackRetryAfterMs, undefined, 'a direct answer announced a fallback delay');
+    assert.equal(
+      response.headers.get('x-fallback-retry-after-ms'),
+      null,
+      'a direct answer sent a fallback retry header',
+    );
     assert.equal(JSON.stringify(body).includes(KEY), false, 'the key leaked into the answer');
   });
 
@@ -709,7 +730,7 @@ async function main() {
       false,
       'mistral is still offered',
     );
-    assert.equal(config.serverKeys.includes('MISTRAL_API_KEY'), false);
+    assert.deepEqual(config.serverKeys, ['openrouter'], 'serverKeys lost the keyed provider');
     const response = await request(envWith(), {
       body: { ...chatBody, provider: 'mistral', model: 'mistral-small-latest' },
     });

@@ -3641,6 +3641,8 @@ globalThis.FreewayFallbackNote = {
         const result = await api(`/api/threads/${encodeURIComponent(id)}`);
         void closePreviewSession(state.threadId);
         clearQueue();
+        // A fallback notice names a turn from the chat that is being left.
+        clearFallbackNote();
         state.threadId = result.thread.id;
         state.workspacePath = Object.prototype.hasOwnProperty.call(result.thread, "workspace")
           ? result.thread.workspace
@@ -3722,6 +3724,8 @@ globalThis.FreewayFallbackNote = {
           resetFilePanel();
           $("recoverBar").hidden = true;
           clearQueue();
+          // The deleted chat's notice would count down for a turn off screen.
+          clearFallbackNote();
           renderThread();
           renderMode();
           // Otherwise the browser mirror would restore the deleted chat on reload.
@@ -7202,6 +7206,8 @@ globalThis.FreewayFallbackNote = {
         void closePreviewSession(state.threadId);
         state.messages = state.messages.slice(0, index + 1).map((message) => ({ ...message }));
         state.threadId = newId();
+        // The branch is a new chat, so the old chat's notice does not apply.
+        clearFallbackNote();
         state.workspacePath = "";
         state.rev = 0;
         state.customTitle = "";
@@ -7247,6 +7253,8 @@ globalThis.FreewayFallbackNote = {
         clearAttachment();
         void flushSave();
         clearQueue();
+        // A fallback notice names a turn from the chat that is being left.
+        clearFallbackNote();
         // A stable id from the moment New is pressed gives the chat its own
         // folder before the first message is saved, and gives the first save
         // the same id the files already use.
@@ -10093,7 +10101,7 @@ globalThis.FreewayFallbackNote = {
     const cloud = panel.id === 'settingsDialog';
     const tips = cloud
       ? [
-          { text: 'The provider key stays in this tab; use the key button, never chat.', focus: '#keyBtn' },
+          { text: 'The provider key stays in this tab; use the quota pill, never chat.', focus: '#quota' },
           { text: 'Workspace tools read and write browser files. Off means chat only.', focus: '#settingTools' },
           { text: 'Auto-approve skips only the write_file card; everything else still asks.', focus: '#settingAutoApprove' },
           { text: 'The Chatty switch hides me only; chats and keys stay exactly where they are.', focus: '#settingChatty' },

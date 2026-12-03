@@ -1940,7 +1940,7 @@
     const cloud = panel.id === 'settingsDialog';
     const tips = cloud
       ? [
-          { text: 'The provider key stays in this tab; use the key button, never chat.', focus: '#keyBtn' },
+          { text: 'The provider key stays in this tab; use the quota pill, never chat.', focus: '#quota' },
           { text: 'Workspace tools read and write browser files. Off means chat only.', focus: '#settingTools' },
           { text: 'Auto-approve skips only the write_file card; everything else still asks.', focus: '#settingAutoApprove' },
           { text: 'The Chatty switch hides me only; chats and keys stay exactly where they are.', focus: '#settingChatty' },
