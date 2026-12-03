@@ -281,6 +281,108 @@ change. The running app reports its version in the header badge and at `GET /api
 | 1.8.0 | 2026-11-03 | Survives a restart, recovers cut-off answers, refuses stale saves |
 | 1.7.0 | 2026-11-03 | 256 KB chat body cap, strict CSP, secret redaction |
 
+## 2.38.31 — 2026-11-19
+
+The contextual tip could be rolled twice for one bubble. When the pool roll
+missed, the picker fell through to `pickTip()`, which rolled the same pool
+again: a 35% chance became roughly 58%, and the topic memory moved two steps
+for one message. `pickGenericTip()` is now the fallback, so a message draws
+exactly once.
+
+`lib/chatty.test.mjs` loads `shared/chatty.js` into a Node VM with a stub
+document and replaces `Math.random` and `Date.now` inside that realm, so topic
+detection, the once-per-topic suggestion and family matching run in about
+100ms instead of a browser boot. A follow-up tightened the seam that makes this
+possible: `__internals` is an explicit, documented verification surface for
+that test, and `resetMemory` — the one runtime function that existed only for
+it — is gone. The browser suite's key-card retry now clears overlays too,
+since one can appear between the setup and the ask.
+
+## 2.38.30 — 2026-11-19
+
+2.38.29 fixed topic detection reading the composer draft after a long reply;
+this release makes that failure impossible to reintroduce silently. The stage
+puts a 6.3k-character neutral assistant reply over a debugging draft, so the
+tip has nowhere to come from but the composer. Reverting the reader to the old
+front slice fails it with a workflow tip: the draft fell off the end of the
+joined text and the tip described the reply instead.
+
+The release-drift allowance moved to this version as well, so CI's Linux job
+reaches the tests while these releases wait for the next published build.
+
+## 2.38.29 — 2026-11-19
+
+The model suggestion named Claude Sonnet and GPT-4o, which no free plan here
+offers, so Ctrl + M led to an empty picker; its bare `gpt` family also matched
+`gpt-oss` and hid the tip for the topic it belongs to. Each hint now names a
+model the provider catalogs really list, and a test ties every hint to that
+catalog.
+
+Topic detection had the same shape of bug. It sliced the joined conversation
+from the front, so one long assistant reply pushed the composer draft out of
+the text entirely and a debugging draft was read as the reply's topic. Each
+part is now clipped on its own. The browser stage that proves it — a 6k reply
+over a debugging draft — landed in 2.38.30.
+
+## 2.38.28 — 2026-11-18
+
+A model suggestion needed a matching task, a model outside that task's family,
+a missed contextual tip and a 20% roll: roughly one tip in fifteen. It is now
+said once per topic and ahead of the generic tip, so a user running the wrong
+model actually hears it. The contextual suite proves both sides: a qwen id over
+a debugging draft gets the Claude suggestion on screen, a repeat tip does not
+repeat it, and an OpenAI id over an explaining draft gets no suggestion at all.
+
+The suite's setup now closes overlays and retries. A late key card made
+`show()` a silent no-op, and every stage timed out in CI instead of saying so.
+A follow-up made the first stage retry for a few seconds: the page can restore
+a draft a moment after the test writes it, which re-opens the flow hold, and a
+failure now reports visibility, overlays and the switch.
+
+## 2.38.27 — 2026-11-18
+
+CI's Linux job stopped at the release-drift check before any test ran: v2.38.26
+was newer than the last published release, v2.38.10, so the new contextual
+browser stage never executed. The bump is allowed explicitly in
+`scripts/release-drift-allowlist.json`, with a reason and an expiry, the way
+the project already handles unreleased versions.
+
+The contextual suite gains two stages: a stored model id outside the suggested
+family earns the Claude suggestion for a debugging draft, and an Anthropic id
+does not. The second is what proves the check reads the real model id rather
+than a label.
+
+## 2.38.26 — 2026-11-18
+
+The three-second typing hold was meant for tips nobody asked for, but it also
+swallowed the coach note a user requests and the plan shown when a turn
+finishes. Those are answers to an action, so they skip it now; auto tips, the
+wander path and the programmatic `tip()` entry point still respect it. The full
+Chatty browser suite runs green again.
+
+## 2.38.25 — 2026-11-18
+
+2.38.24 could pick a contextual tip, but nothing ran it in a browser. Chatty
+now takes the first tip after a conversation's topic changes, so a debugging
+thread reliably gets a debugging tip instead of a joke, `tip()` goes through
+the shared availability predicate, and the runtime exposes a way to close the
+bubble without sending the cat away.
+
+The new stage boots the app, types a debugging prompt into the real composer
+and checks the tip text against the debugging pool. It then types again and
+proves no bubble opens until the three-second pause has passed.
+
+## 2.38.24 — 2026-11-18
+
+Chatty's tips are keyed to what the conversation is about: the topic she reads
+from the latest messages, a model suggestion based on the real model id in
+`localStorage`, and a short hold while the user types or scrolls. Every message
+path now shares one availability predicate, so the hold and the topic rules
+cannot apply to one entry point and not another.
+
+The pages test covers topic detection, model-family matching and the flow-state
+window; the browser stages that prove them on the real page follow in 2.38.25.
+
 ## 2.38.23 — 2026-11-18
 
 2.38.22 changed two paths and tested one. The new stage proved that a *tip*

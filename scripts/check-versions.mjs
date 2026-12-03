@@ -126,6 +126,13 @@ if (versions !== null) {
   } else {
     fail('VERSIONS.md', `a table row for ${version}`, 'no matching row');
   }
+  // The GitHub release body is the `## <version>` section, so a row without one
+  // publishes the generic "See VERSIONS.md." notes instead of the changelog.
+  if (new RegExp(`^## ${escaped}(?: —|\\s|$)`, 'm').test(versions)) {
+    pass(`VERSIONS.md has a ${version} section`);
+  } else {
+    fail('VERSIONS.md', `a "## ${version} — <date>" section`, 'no matching section');
+  }
 }
 
 console.log('');
