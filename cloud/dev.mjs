@@ -39,8 +39,10 @@ try {
           return { results: statement.all(...args) };
         },
         async run() {
-          statement.run(...args);
-          return { success: true };
+          // The visitor budget reads this count; without it every turn looked
+          // allowed, so the limiter could never run locally.
+          const { changes } = statement.run(...args);
+          return { success: true, meta: { changes } };
         },
       };
       return api;

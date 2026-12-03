@@ -89,13 +89,16 @@ APP_PATH=freeway.mjs node test/simulate.mjs
 NODE_OPTIONS=--experimental-sqlite node cloud/test.mjs
 
 echo "== windows zip =="
+# Zip the checkout by its real folder name: a clone named freeway-main or a
+# git worktree would otherwise make zip fail with "Nothing to do".
+SRC_NAME="$(basename "$PWD")"
 cd ..
 mkdir -p dist
 rm -f "dist/Freeway-$VERSION.zip"
-zip -r -q "dist/Freeway-$VERSION.zip" freeway \
-  -x 'freeway/cloud/*' 'freeway/node_modules/*' 'freeway/dist/*' 'freeway/.git/*' '*/.DS_Store' \
-     'freeway/.env*' 'freeway/config.json' 'freeway/threads.json' 'freeway/secrets.json' \
-     'freeway/*.tmp' 'freeway/.tmp/*' 'freeway/*.log'
+zip -r -q "dist/Freeway-$VERSION.zip" "$SRC_NAME" \
+  -x "$SRC_NAME/cloud/*" "$SRC_NAME/node_modules/*" "$SRC_NAME/dist/*" "$SRC_NAME/.git/*" '*/.DS_Store' \
+     "$SRC_NAME/.env*" "$SRC_NAME/config.json" "$SRC_NAME/threads.json" "$SRC_NAME/secrets.json" \
+     "$SRC_NAME/*.tmp" "$SRC_NAME/.tmp/*" "$SRC_NAME/*.log"
 ls -l "dist/Freeway-$VERSION.zip"
 
 if [ -f CURRENT-LINK.txt ]; then

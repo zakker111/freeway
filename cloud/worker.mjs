@@ -459,7 +459,9 @@ async function budgetRow(env, ip) {
  */
 async function budgetStatus(env, request) {
   const limit = perVisitorLimit(env);
-  const active = resolveKey(request, env, getProvider('openrouter')).source === 'server';
+  // Every server-keyed turn is charged, not just OpenRouter's, so the Status
+  // panel has to be active whenever any provider has a deployment key.
+  const active = deploymentKeyIds(env).length > 0;
   const day = new Date().toISOString().slice(0, 10);
   const idle = { active, limit, used: 0, remaining: limit, day };
   if (!active || !env?.DB) return idle;
@@ -472,6 +474,17 @@ async function budgetStatus(env, request) {
     // A broken database must not turn into a 500 in the Status panel.
     return idle;
   }
+}
+
+/** Providers whose key the deployment supplies itself, mirrors the page's list. */
+function deploymentKeyIds(env) {
+  return Object.values(PROVIDERS)
+    .filter(
+      (provider) =>
+        String(env?.[provider.keyEnv] ?? '').trim() &&
+        (!provider.accountEnv || String(env?.[provider.accountEnv] ?? '').trim()),
+    )
+    .map((provider) => provider.id);
 }
 
 async function takeBudget(env, request) {
@@ -579,9 +592,13 @@ function streamAnswer(upstream, { model, started, source, provider, fallbackFrom
             }),
           );
         } catch {
-          controller.enqueue(
-            sseFrame({ error: 'stream_failed', message: 'The stream stopped early. Try again.' }),
-          );
+          try {
+            controller.enqueue(
+              sseFrame({ error: 'stream_failed', message: 'The stream stopped early. Try again.' }),
+            );
+          } catch {
+            // The client cancelled while the read was failing; nobody to tell.
+          }
         } finally {
           try {
             controller.close();
@@ -951,12 +968,7 @@ async function handle(request, env, ctx) {
         const { source } = resolveKey(request, env, getProvider('openrouter'));
         // Which providers already have a deployment key: the page must not ask
         // for a pasted key that the Worker can supply itself.
-        const serverKeys = Object.values(PROVIDERS).filter(
-            (provider) =>
-              String(env?.[provider.keyEnv] ?? '').trim() &&
-              (!provider.accountEnv || String(env?.[provider.accountEnv] ?? '').trim()),
-          )
-          .map((provider) => provider.id);
+        const serverKeys = deploymentKeyIds(env);
         return json({
           version: VERSION,
           edition: 'cloud',
@@ -967,7 +979,9 @@ async function handle(request, env, ctx) {
           // What the deployment does to protect a shared key: the Status panel
           // says so instead of leaving visitors to discover it at the limit.
           guard: {
-            deploymentKey: source === 'server',
+            // takeBudget charges every server-keyed turn, so the panel must be
+            // active for any deployment key, not only OpenRouter's.
+            deploymentKey: serverKeys.length > 0,
             perVisitorPerDay: perVisitorLimit(env),
             turnTokens: SHARED_TURN_TOKENS,
             originFence: Boolean(String(env?.APP_ORIGIN ?? '').trim()),
@@ -1016,6 +1030,7 @@ async function handle(request, env, ctx) {
       }
 
       if (pathname === '/api/quota') {
+        if (request.method !== 'GET') return publicError(405, 'method', 'Use GET.');
         const quotaProvider = getProvider('openrouter');
         const { key: quotaKey, source: quotaSource } = resolveKey(request, env, quotaProvider);
         if (!quotaKey) {

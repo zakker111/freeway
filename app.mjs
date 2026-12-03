@@ -869,25 +869,38 @@ async function runToolConfirmed(res, name, args, ctx, signal) {
 }
 
 function loadConfig() {
-  try {
-    return JSON.parse(fs.readFileSync(configPath(), 'utf8'));
-  } catch {
-    return {};
+  const target = configPath();
+  // A torn config would read as a fresh install and silently drop every saved
+  // key, so a parse failure falls back to the copy left by the last save.
+  for (const candidate of [target, `${target}.bak`]) {
+    try {
+      return JSON.parse(fs.readFileSync(candidate, 'utf8'));
+    } catch {
+      /* try the backup, then start fresh */
+    }
   }
+  return {};
 }
 
 function saveConfig(patch) {
   const target = configPath();
   fs.mkdirSync(path.dirname(target), { recursive: true });
   const next = { ...loadConfig(), ...patch };
-  fs.writeFileSync(target, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
-  // `mode` only applies when the file is created. An older config may already
-  // be 0644, so tighten it on every save without failing on platforms that
-  // cannot represent Unix modes.
+  // Write beside the config, keep the previous copy as .bak, then swap it in
+  // with one rename: a crash mid-write leaves the old config intact, and the
+  // new file keeps the 0600 mode it was created with.
+  const temp = `${target}.${process.pid}.tmp`;
+  fs.writeFileSync(temp, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
   try {
-    fs.chmodSync(target, 0o600);
+    fs.copyFileSync(target, `${target}.bak`);
   } catch {
-    /* Windows and restricted filesystems may ignore the mode */
+    /* the first save has nothing to back up */
+  }
+  try {
+    fs.renameSync(temp, target);
+  } catch (error) {
+    fs.rmSync(temp, { force: true });
+    throw error;
   }
   return next;
 }
@@ -1104,7 +1117,7 @@ function readJson(req, limit = MAX_BODY_BYTES) {
         // JSON null and primitives are valid JSON but cannot carry a route
         // object; treating them as an empty body would turn a bad request into
         // an uncaught property access (500).
-        if (parsed === null || typeof parsed !== 'object') {
+        if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
           reject(Object.assign(new Error('JSON body must be an object'), { status: 400 }));
           return;
         }
@@ -2418,13 +2431,17 @@ async function route(req, res) {
     if (!requireToken(req, res)) return;
     const body = await readJson(req);
 
+    // Restore the chats first: importAll is what rejects a file with none, and a
+    // refused backup must not have already replaced the user's settings.
+    const imported = store().importAll(body, body?.mode === 'replace' ? 'replace' : 'merge');
+
     // A backup carries settings and the chosen model; restore them too.
     if (body?.settings && typeof body.settings === 'object') {
       saveConfig({ settings: { ...loadSettings(), ...sanitizeSettings(body.settings) } });
     }
     if (typeof body?.model === 'string' && body.model.trim()) saveConfig({ model: body.model.trim() });
 
-    return sendJson(res, 200, store().importAll(body, body?.mode === 'replace' ? 'replace' : 'merge'));
+    return sendJson(res, 200, imported);
   }
 
   // The saved provider id, echoed even when no table entry matches it
@@ -3133,9 +3150,13 @@ export function createServer() {
   const server = http.createServer((req, res) => {
     route(req, res).catch((error) => {
       const status = error?.status ?? 500;
-      if (status >= 500) {
+      // A client that hangs up mid-upload rejects with "aborted"; that is not a
+      // server fault, and there is nobody left to answer.
+      const hungUp = error?.message === 'aborted' || error?.code === 'ECONNRESET';
+      if (status >= 500 && !hungUp) {
         console.error(scrubSecrets(error?.stack ?? error?.message ?? String(error)));
       }
+      if (hungUp || res.destroyed || res.writableEnded) return;
       if (!res.headersSent) {
         sendJson(res, status, { error: scrubSecrets(error?.message ?? 'Unexpected error') });
       } else {

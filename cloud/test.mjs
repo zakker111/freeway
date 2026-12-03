@@ -583,6 +583,24 @@ async function main() {
     assert.equal(JSON.stringify(again).includes(KEY), false, 'the key leaked into /api/budget');
   });
 
+  await check('a non-OpenRouter deployment key still counts as shared', async () => {
+    const env = envWith({ OPENROUTER_API_KEY: '', GROQ_API_KEY: 'gsk_test' });
+    const config = await (
+      await request(env, { path: '/api/config', method: 'GET', origin: null, ip: null })
+    ).json();
+    assert.deepEqual(config.serverKeys, ['groq'], 'the Groq deployment key is not named');
+    assert.equal(config.guard.deploymentKey, true, 'a Groq-keyed deployment reports no shared key');
+    const budget = await (
+      await request(env, { path: '/api/budget', method: 'GET', origin: null, ip: null })
+    ).json();
+    assert.equal(budget.active, true, 'the Status panel stays inactive for a Groq key');
+  });
+
+  await check('/api/quota answers GET only', async () => {
+    const post = await request(envWith(), { path: '/api/quota', method: 'POST', origin: null, ip: null });
+    assert.equal(post.status, 405, 'a POST to /api/quota was answered');
+  });
+
   await check('a keyless deployment has no shared budget to report', async () => {
     const env = envWith({ OPENROUTER_API_KEY: '' });
     const body = await (await request(env, { path: '/api/budget', method: 'GET' })).json();

@@ -2,6 +2,7 @@
   "name": "freeway",
   "version": "2.38.31",
   "private": true,
+  "repository": { "type": "git", "url": "https://github.com/zakker111/freeway.git" },
   "type": "module",
   "description": "Freeway \u2014 local and cloud chat for free models across providers, with model retries and local tools.",
   "engines": {
