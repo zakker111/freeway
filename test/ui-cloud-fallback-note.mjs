@@ -293,7 +293,9 @@ async function main() {
       assert.match(banner, /Skipped cooling mock\/alpha-free/, 'the skip explained itself nowhere: ' + banner);
       const note = await evaluate(cdp, noteExpression());
       assert.match(note.text, /Answered via mock\/beta-free instead of mock\/alpha-free/);
-      assert.match(note.text, /cooling, retry in \d+s/);
+      // This scenario cools alpha for a full minute, which the shared label
+      // renders as "1m 00s" (then "59s" as it counts down), not "60s".
+      assert.match(note.text, /cooling, retry in (?:\d+m )?\d+s/);
     });
 
     await check('a tool-mode fallback names the fallback too', async () => {
