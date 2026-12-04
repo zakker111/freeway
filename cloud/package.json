@@ -1,6 +1,6 @@
 {
   "name": "freeway-cloud",
-  "version": "2.38.31",
+  "version": "2.38.32",
   "description": "Freeway cloud edition",
   "scripts": {
     "build": "node build.mjs",

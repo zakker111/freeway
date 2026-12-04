@@ -12,13 +12,15 @@
  * build/sync-preview.mjs inlines a classic-script copy into both pages.
  */
 
-/** Cooldowns never outlive this, however generous the provider header. */
-const COOLDOWN_CAP_MS = 15 * 60_000;
+/** The only invented cooldown: a provider that sent no usable delay. */
+const DEFAULT_COOLDOWN_MS = 2_000;
 
-/** Absolute time a cooldown starting now ends: now + wait, floor and cap applied. */
-function cooldownUntil(nowMs, retryAfterMs, fallbackMs, minMs = 0) {
-  const wait = Number(retryAfterMs) > 0 ? Number(retryAfterMs) : Number(fallbackMs) || 0;
-  return nowMs + Math.min(Math.max(wait, minMs), COOLDOWN_CAP_MS);
+/** Absolute end of a cooldown: the provider's exact delay, or at most 2s. */
+function cooldownUntil(nowMs, retryAfterMs, fallbackMs = DEFAULT_COOLDOWN_MS) {
+  const explicit = Number(retryAfterMs);
+  if (explicit > 0) return nowMs + explicit;
+  const fallback = Number(fallbackMs);
+  return nowMs + (fallback > 0 ? Math.min(fallback, DEFAULT_COOLDOWN_MS) : DEFAULT_COOLDOWN_MS);
 }
 
 /** True while an until timestamp is still in the future; junk counts as expired. */
@@ -29,14 +31,154 @@ function isCooling(untilMs, nowMs) {
 /** Composer countdown label for a cooldown ending at untilMs. */
 function retryLabel(untilMs, nowMs) {
   const left = Number(untilMs) - nowMs;
-  return left > 0 ? `retry in ${Math.ceil(left / 1000)}s` : 'ready';
+  if (left <= 0) return 'ready';
+  const total = Math.ceil(left / 1000);
+  const minutes = Math.floor(total / 60);
+  const seconds = total % 60;
+  return `retry in ${minutes ? `${minutes}m ${String(seconds).padStart(2, '0')}s` : `${seconds}s`}`;
 }
 
 globalThis.FreewayCooling = {
-  COOLDOWN_CAP_MS,
+  DEFAULT_COOLDOWN_MS,
   cooldownUntil,
   isCooling,
   retryLabel,
+};
+
+</script>
+    <script id="provider-strip-core">
+/* Provider strip — one row layout and one set of labels for both pickers.
+ *
+ * Desktop and cloud track provider state differently (server-owned cooling
+ * entries versus a local until map, deployment keys versus a local key), so
+ * each page maps its own state into `facts`. Everything after that — dot
+ * precedence, cooling countdown, last error, skipped model, local status,
+ * key source, quota wording, row sorting and markup — lives here.
+ *
+ * Pure ESM: build/sync-preview.mjs inlines a classic-script copy into both
+ * pages after the cooling core whose countdown label this reuses.
+ */
+
+/** Display form of a model id, identical in both editions. */
+function stripModelId(id) {
+  return String(id || '').replace(/:free$/, '');
+}
+
+/** "54s ago", "3m ago", "2h ago"; missing times read as just now. */
+function agoLabel(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return 'just now';
+  const seconds = Math.round(ms / 1000);
+  if (seconds < 60) return `${seconds}s ago`;
+  const minutes = Math.round(seconds / 60);
+  return minutes < 60 ? `${minutes}m ago` : `${Math.round(minutes / 60)}h ago`;
+}
+
+/**
+ * The strip's facts for one provider, as each page can report them:
+ *
+ *   cooling  [{model, until}]  active cooldowns, soonest first
+ *   error    {status, at}      newest failed attempt, or null
+ *   skipped  [model]           models this turn's chain excluded, or null
+ *   keyed    boolean           whether that provider can be called at all
+ *   local    {available, modelCount} or null
+ *   access   string            "add key", "your key", "deployment key", …
+ *   quota    {rejected} | {freeDaily} | {credits} | {noLimit} | null
+ *
+ * A fact the edition does not have stays null instead of becoming a guess.
+ */
+function dotClass(facts) {
+  if ((facts.cooling || []).length) return 'cooling';
+  if (facts.error) return 'error';
+  return facts.keyed ? 'ok' : 'idle';
+}
+
+/** HTML for one row's meta line, in the order both editions read it. */
+function partsFor(facts, now, escape) {
+  const parts = [];
+  const cooling = facts.cooling || [];
+  if (cooling.length) {
+    const soonest = cooling[0];
+    const model = soonest.model ? ` · ${escape(stripModelId(soonest.model))}` : '';
+    parts.push(
+      `<b>${cooling.length}</b> cooling${model} ` +
+        `<span data-until="${soonest.until}">${FreewayCooling.retryLabel(soonest.until, now)}</span>`,
+    );
+  }
+  if (facts.error) parts.push(`last error <b>${escape(facts.error.status)}</b> · ${agoLabel(now - facts.error.at)}`);
+  const skipped = (facts.skipped || []).filter(Boolean);
+  if (skipped.length) parts.push(`skipped this turn: ${escape(skipped.map(stripModelId).join(', '))}`);
+  if (facts.local) {
+    parts.push(
+      facts.local.available
+        ? facts.local.modelCount
+          ? `${facts.local.modelCount} model${facts.local.modelCount === 1 ? '' : 's'} pulled`
+          : 'running · no models pulled'
+        : 'not running · start with <code>ollama serve</code>',
+    );
+  }
+  if (facts.access) parts.push(escape(facts.access));
+  const quota = facts.quota;
+  if (quota?.rejected) parts.push('key rejected');
+  else if (typeof quota?.freeDaily === 'number') parts.push(`<b>${quota.freeDaily}</b> free requests left today`);
+  else if (typeof quota?.credits === 'number') parts.push(`<b>${Number(quota.credits).toFixed(2)}</b> credits left`);
+  else if (quota?.noLimit) parts.push('no credit limit');
+  return parts;
+}
+
+/**
+ * Draw the strip. `groups` is [{label?, rows: [{id, label, title, facts}]}];
+ * the active provider is moved to the top of its group, as before.
+ */
+function renderStrip(list, groups, { activeId, escape, onPick }) {
+  list.textContent = '';
+  for (const group of groups || []) {
+    const rows = [...(group.rows || [])].sort(
+      (a, b) => Number(b.id === activeId) - Number(a.id === activeId),
+    );
+    if (!rows.length) continue;
+    if (group.label) {
+      const heading = document.createElement('div');
+      heading.className = 'group-label';
+      heading.textContent = group.label;
+      list.appendChild(heading);
+    }
+    for (const item of rows) {
+      const facts = item.facts || {};
+      const row = document.createElement('div');
+      row.className = 'ps-row' + (item.id === activeId ? ' current' : '');
+      row.dataset.provider = item.id;
+      row.setAttribute('role', 'button');
+      row.tabIndex = 0;
+      if (item.title) row.title = item.title;
+      const dot = document.createElement('span');
+      dot.className = `ps-dot ${dotClass(facts)}`;
+      const name = document.createElement('span');
+      name.className = 'ps-name';
+      name.textContent = item.label;
+      const meta = document.createElement('span');
+      meta.className = 'ps-meta';
+      meta.innerHTML = partsFor(facts, Date.now(), escape).join(' · ');
+      row.append(dot, name, meta);
+      const pick = () => {
+        if (item.id !== activeId) onPick?.(item.id);
+      };
+      row.addEventListener('click', pick);
+      row.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          pick();
+        }
+      });
+      list.appendChild(row);
+    }
+  }
+}
+
+globalThis.FreewayProviderStrip = {
+  stripModelId,
+  agoLabel,
+  partsFor,
+  renderStrip,
 };
 
 </script>
@@ -1995,6 +2137,11 @@ globalThis.FreewayFallbackNote = {
       }
       .field label { font-size: 12.5px; color: var(--muted); font-weight: 550; }
       .field .help { font-size: 12px; color: var(--dim); }
+      .local-option {
+        display: flex; flex-direction: column; align-items: flex-start; gap: 6px;
+        margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line);
+      }
+      .local-option .help { font-size: 12px; color: var(--dim); margin: 0; }
 
       .field-head {
         position: relative; display: flex; align-items: center; gap: 7px;
@@ -2053,6 +2200,25 @@ globalThis.FreewayFallbackNote = {
         border: 1px solid var(--line-2); color: var(--muted); white-space: nowrap; background: var(--surface-2);
       }
       .badge.free { color: var(--accent-strong); border-color: var(--accent-line); background: var(--accent-soft); }
+      .badge.cool { color: var(--accent-strong); border-color: var(--accent-line); }
+      .model-row.cooling { opacity: .68; }
+      .provider-state { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; }
+      .provider-state:empty { display: none; }
+      .provider-state .ps-row {
+        display: flex; align-items: flex-start; gap: 8px; padding: 6px 9px;
+        border: 1px solid var(--line); border-radius: 9px; background: var(--surface-2);
+        font-size: 12px; line-height: 1.4; color: var(--muted); cursor: pointer;
+      }
+      .provider-state .ps-row:hover { border-color: var(--accent-line); }
+      .provider-state .ps-row.current { border-color: var(--accent-line); background: var(--accent-soft); }
+      .provider-state .ps-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; margin-top: 4px; background: var(--dim); }
+      .provider-state .ps-dot.cooling { background: var(--accent); }
+      .provider-state .ps-dot.error { background: var(--text); }
+      .provider-state .ps-dot.idle { background: transparent; border: 1px solid var(--line-2); }
+      .provider-state .ps-name { font-weight: 600; color: var(--text); white-space: nowrap; }
+      .provider-state .ps-meta { min-width: 0; overflow-wrap: anywhere; }
+      .provider-state .ps-meta code { white-space: nowrap; }
+      .provider-state .ps-meta b { color: var(--text); font-weight: 600; }
 
       .fine { color: var(--dim); font-size: 12px; }
       .error-text { color: var(--danger); font-size: 13px; min-height: 1em; }
@@ -2825,6 +2991,10 @@ globalThis.FreewayFallbackNote = {
           <ol class="steps" id="keySteps"></ol>
           <p class="fine">What this plan allows</p>
           <ul class="limits" id="keyLimits"></ul>
+          <div class="local-option" id="keyLocalRow" hidden>
+            <button id="keyLocal" class="ghost" hidden>Use Ollama — no key</button>
+            <p class="help" id="keyLocalHelp" hidden></p>
+          </div>
           <div class="field">
             <label for="keyInput">API key</label>
             <input id="keyInput" type="password" spellcheck="false" autocomplete="off" placeholder="sk-or-v1-…" />
@@ -3048,6 +3218,7 @@ globalThis.FreewayFallbackNote = {
               <option value="200000">200K+</option>
             </select>
           </div>
+          <div class="provider-state" id="providerState" aria-label="Provider state"></div>
           <div class="model-list" id="modelList"></div>
         </div>
         <div class="foot split">
@@ -3066,6 +3237,10 @@ globalThis.FreewayFallbackNote = {
       const state = {
         models: [],
         model: null,
+        // Per-provider picker state (cooling, last error, quota hint) and the
+        // models the last turn's chain builder skipped.
+        providerState: [],
+        lastSkipped: [],
         messages: [],
         streaming: false,
         controller: null,
@@ -5156,8 +5331,17 @@ globalThis.FreewayFallbackNote = {
       }
 
       setInterval(() => {
+        let expired = false;
         for (const node of document.querySelectorAll("[data-until]")) {
-          node.textContent = retryLabel(Number(node.dataset.until));
+          const until = Number(node.dataset.until);
+          if (until <= Date.now()) expired = true;
+          node.textContent = retryLabel(until);
+        }
+        // A cooldown that just ended should leave the picker, not sit there
+        // reading "cooling ready" until the picker is reopened.
+        if (expired && !$("picker").classList.contains("hidden")) {
+          renderPicker();
+          void refreshProviderState();
         }
       }, 1000);
 
@@ -6066,17 +6250,32 @@ globalThis.FreewayFallbackNote = {
           stale.textContent = `${activeProviderId} — no longer offered`;
           select.appendChild(stale);
         }
-        for (const provider of providers) {
-          const option = document.createElement("option");
-          option.value = provider.id;
-          // The plan is part of the name, so "free" never hides whether the
-          // allowance is daily, monthly, or a keyless demo.
-          option.textContent = provider.local
-            ? provider.available === false
-              ? `${provider.label} — not running`
-              : `${provider.label} — ${provider.planLabel}`
-            : `${provider.label} — ${provider.planLabel}${provider.hasKey ? (provider.requiresAccount && !provider.hasAccount ? ' · add account' : '') : ' · add key'}`;
-          select.appendChild(option);
+        // Ollama is not provider number twelve: it runs here, needs no account
+        // and works without a network, so it gets its own group above the
+        // hosted services instead of sitting at the bottom of one list.
+        const groups = [
+          ["On this computer", providers.filter((provider) => provider.local)],
+          ["Hosted free models", providers.filter((provider) => !provider.local)],
+        ];
+        for (const [label, list] of groups) {
+          if (!list.length) continue;
+          const group = document.createElement("optgroup");
+          group.label = label;
+          for (const provider of list) {
+            const option = document.createElement("option");
+            option.value = provider.id;
+            // The plan is part of the name, so "free" never hides whether the
+            // allowance is daily, monthly, or a keyless demo.
+            option.textContent = provider.local
+              ? provider.available === false
+                ? `${provider.label} — not running · ollama serve`
+                : `${provider.label} — ${provider.planLabel}${
+                    provider.modelCount ? ` · ${provider.modelCount} model${provider.modelCount === 1 ? "" : "s"}` : ""
+                  }`
+              : `${provider.label} — ${provider.planLabel}${provider.hasKey ? (provider.requiresAccount && !provider.hasAccount ? ' · add account' : '') : ' · add key'}`;
+            group.appendChild(option);
+          }
+          select.appendChild(group);
         }
         select.value = activeProviderId;
         updatePolicyPill();
@@ -6107,6 +6306,121 @@ globalThis.FreewayFallbackNote = {
         if (typeof state.provider === "string") activeProviderId = state.provider;
         renderProviders();
         updatePolicyPill();
+      }
+
+      // ---- Provider state in the picker -------------------------------
+      // Everything below is reported by the app itself: the cooling map, the
+      // session status log and the OpenRouter key endpoint. This page only
+      // maps those fields into the shared strip's facts; its wording and
+      // markup live in shared/provider-strip.js.
+
+      function keyQuota(provider, keyInfo) {
+        if (!provider.state?.quotaReported || !keyInfo) return null;
+        if (keyInfo.status === 401 || keyInfo.status === 403) return { rejected: true };
+        if (!keyInfo.ok) return null;
+        const free = keyInfo.freeDaily;
+        if (free && typeof free.remaining === "number") return { freeDaily: free.remaining };
+        if (keyInfo.limitRemaining !== null && keyInfo.limitRemaining !== undefined) {
+          return { credits: Number(keyInfo.limitRemaining) };
+        }
+        return { noLimit: true };
+      }
+
+      function providerRow(provider, keyInfo) {
+        const info = provider.state || {};
+        return {
+          id: provider.id,
+          label: provider.label,
+          title: `${provider.label} — ${provider.planLabel || "free"}`,
+          facts: {
+            cooling: (info.cooling || []).map((row) => ({
+              model: row.model,
+              until: Date.parse(row.until) || Date.now(),
+            })),
+            error: info.lastError
+              ? { status: info.lastError.status, at: Date.parse(info.lastError.at) || Date.now() }
+              : null,
+            skipped: provider.id === activeProviderId ? state.lastSkipped : null,
+            keyed: provider.local
+              ? provider.available !== false
+              : Boolean(provider.anonymous || provider.hasKey),
+            local: provider.local
+              ? {
+                  available: provider.available !== false,
+                  modelCount: Number(provider.modelCount) || 0,
+                }
+              : null,
+            access: provider.local
+              ? "local · no key needed"
+              : provider.anonymous
+                ? "no key needed"
+                : provider.hasKey
+                  ? "your key"
+                  : "add key",
+            quota: keyQuota(provider, keyInfo),
+          },
+        };
+      }
+
+      // The model list badge reads the same server-filtered cooling entries.
+      function coolingEntry(id) {
+        for (const provider of state.providerState) {
+          const entry = (provider.state?.cooling || []).find((item) => item.model === id);
+          if (entry) return entry;
+        }
+        return null;
+      }
+
+      function renderProviderState(keyInfo) {
+        const list = $("providerState");
+        if (!state.providerState.length) {
+          list.textContent = "";
+          return;
+        }
+        // Local first and separately: it is a different kind of choice from a
+        // hosted account, not another row in the same list.
+        FreewayProviderStrip.renderStrip(
+          list,
+          [
+            {
+              label: "On this computer",
+              rows: state.providerState.filter((provider) => provider.local).map((provider) => providerRow(provider, keyInfo)),
+            },
+            {
+              label: "Hosted free providers",
+              rows: state.providerState.filter((provider) => !provider.local).map((provider) => providerRow(provider, keyInfo)),
+            },
+          ],
+          {
+            activeId: activeProviderId,
+            escape: escapeHtml,
+            onPick(providerId) {
+              $("provider").value = providerId;
+              $("provider").dispatchEvent(new Event("change"));
+            },
+          },
+        );
+      }
+
+      async function refreshProviderState() {
+        const data = await api("/api/providers").catch(() => null);
+        if (data) {
+          if (Array.isArray(data.providers)) {
+            providers = data.providers;
+            state.providerState = data.providers;
+          }
+          if (typeof data.provider === "string") activeProviderId = data.provider;
+          renderProviders();
+          updatePolicyPill();
+        }
+        renderProviderState(null);
+        // The key endpoint talks to OpenRouter, so it must not hold up the
+        // picker: paint the server state first, then fill quota in when it lands.
+        if (activeProviderId === "openrouter" && providerInfo().hasKey) {
+          void api("/api/key")
+            .then((info) => renderProviderState(info))
+            .catch(() => {});
+        }
       }
 
       function showKeyOverlay(message) {
@@ -6142,8 +6456,26 @@ globalThis.FreewayFallbackNote = {
           : "";
         $("keyTryHelp").hidden = !canTry;
         $("keyTryHelp").textContent = canTry
-          ? `${info.label} needs a key. This button switches to ${freeName}, the only keyless demo; Cancel keeps ${info.label} selected.`
+          ? `${info.label} needs a key. This button switches to ${freeName}, a keyless public demo; Cancel keeps ${info.label} selected.`
           : "";
+        // The first screen offers what is already installed on this computer:
+        // starting Ollama here means no account and nothing sent anywhere.
+        const local = providers.find((provider) => provider.local);
+        const localCount = Number(local?.modelCount) || 0;
+        const localReady = Boolean(local && local.available !== false && localCount > 0);
+        const showLocal = Boolean(local) && !info.local;
+        $("keyLocalRow").hidden = !showLocal;
+        $("keyLocal").hidden = !(showLocal && localReady);
+        if (showLocal && localReady) {
+          $("keyLocal").textContent = `Use Ollama — ${localCount} model${localCount === 1 ? "" : "s"} pulled, no key`;
+          $("keyLocal").title = `Switches the provider from ${info.label} to Ollama, which runs on this computer`;
+        }
+        $("keyLocalHelp").hidden = !showLocal || localReady;
+        $("keyLocalHelp").textContent = !showLocal || localReady
+          ? ""
+          : local.available === false
+            ? "Ollama is not running. Start it with `ollama serve` (install from ollama.com/download), then reopen this screen."
+            : "Ollama is running but has no models pulled. Run `ollama pull llama3.2`, then reopen this screen.";
         $("keyTry").disabled = false;
         $("keyOverlay").classList.remove("hidden");
         $("keyInput").focus();
@@ -6327,7 +6659,8 @@ globalThis.FreewayFallbackNote = {
           container.appendChild(heading);
           for (const model of group.models.slice(0, 250)) {
             const row = document.createElement("div");
-            row.className = `model-row${model.id === state.model ? " selected" : ""}`;
+            const cool = coolingEntry(model.id);
+            row.className = `model-row${model.id === state.model ? " selected" : ""}${cool ? " cooling" : ""}`;
             row.dataset.id = model.id;
             row.setAttribute("role", "option");
             row.setAttribute("aria-selected", model.id === state.model ? "true" : "false");
@@ -6338,6 +6671,9 @@ globalThis.FreewayFallbackNote = {
               `<span class="num">${price}</span>` +
               (model.tools ? '<span class="badge">tools</span>' : "") +
               (model.vision ? '<span class="badge">vision</span>' : "") +
+              (cool
+                ? `<span class="badge cool" title="${escapeHtml(cool.reason || "failed earlier in this session")}">cooling <span data-until="${Date.parse(cool.until)}">${FreewayCooling.retryLabel(Date.parse(cool.until), Date.now())}</span></span>`
+                : "") +
               '<span class="badge free">free</span>';
             const isPinned = pins.includes(model.id);
             const star = document.createElement("button");
@@ -6516,6 +6852,34 @@ globalThis.FreewayFallbackNote = {
         }
       }
 
+      // The first-run local button: same shape as tryWithoutKey, but it must
+      // only fire while the daemon is actually answering.
+      async function tryLocal() {
+        const local = providers.find((provider) => provider.local);
+        if (!local || local.available === false) return;
+        const button = $("keyLocal");
+        button.disabled = true;
+        button.textContent = "Starting…";
+        try {
+          await api("/api/config", {
+            method: "POST",
+            body: JSON.stringify({ provider: local.id }),
+          });
+          activeProviderId = local.id;
+          await refreshProviders();
+          $("keyOverlay").classList.add("hidden");
+          if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+          window.FreewayChatty?.show();
+          await start();
+        } catch (error) {
+          $("keyError").textContent = error.message;
+        } finally {
+          button.disabled = false;
+          const count = Number(local.modelCount) || 0;
+          button.textContent = `Use Ollama — ${count} model${count === 1 ? "" : "s"} pulled, no key`;
+        }
+      }
+
       async function start() {
         try {
           await loadModels();
@@ -6527,15 +6891,19 @@ globalThis.FreewayFallbackNote = {
         $("input").focus();
       }
 
-      const AUTO_RETRY_MAX_MS = 15 * 60_000;
-      function autoRetryDelay(error) {
+      // The longest wait a turn or the composer holds automatically. A provider
+      // that asks for more (a daily free quota often sends 90 minutes) is
+      // reported at once instead of parking the chat behind a 900s countdown.
+      const AUTO_RETRY_MAX_MS = 60_000;
+      function autoRetryDelay(error, budgetMs = AUTO_RETRY_MAX_MS) {
         const code = String(error?.code || error?.reason || "");
         // 429 can mean a provider limit or an address-level throttle. Wait
         // for either; a long daily budget is not retried automatically.
         if (!["rate-limit", "upstream_rate", "rate_limited"].includes(code)) return 0;
         const raw = Number(error?.retryAfterMs) || 0;
-        const ms = raw > 0 ? raw : 60_000;
-        return ms <= AUTO_RETRY_MAX_MS ? ms + 750 : 0;
+        const ms = raw > 0 ? raw : 2_000;
+        if (ms > AUTO_RETRY_MAX_MS || ms > budgetMs) return 0;
+        return ms + 750;
       }
 
       // ------------------------------------------------------- send gate
@@ -6594,7 +6962,7 @@ globalThis.FreewayFallbackNote = {
       }
 
       function startSendGate(ms) {
-        const wait = Math.min(Math.max(Number(ms) || 60_000, 1_000), AUTO_RETRY_MAX_MS);
+        const wait = Number(ms) > 0 ? Number(ms) : 2_000;
         if (state.gateTimer) clearInterval(state.gateTimer);
         state.sendGateUntil = Date.now() + wait;
         renderSendGate();
@@ -6721,6 +7089,9 @@ globalThis.FreewayFallbackNote = {
         const log = [];
 
         try {
+          // Automatic retries share one minute of waiting per turn; a longer
+          // provider limit is reported instead of waited out.
+          let retryBudget = AUTO_RETRY_MAX_MS;
           for (let attempt = 0; ; attempt += 1) {
             try {
               const response = await fetch("/api/chat", {
@@ -6772,6 +7143,10 @@ globalThis.FreewayFallbackNote = {
 
                 if (event.type === "meta") {
                   chain = event.chain || [];
+                  state.lastSkipped = Array.isArray(event.skipped) ? event.skipped : [];
+                  if (!$("picker").classList.contains("hidden")) {
+                    void refreshProviderState().then(() => renderPicker());
+                  }
                   if (event.skipped?.length) {
                     log.push(`Skipped ${event.skipped.join(", ")} — it failed earlier in this session.`);
                   }
@@ -6984,7 +7359,7 @@ globalThis.FreewayFallbackNote = {
           }
           break;
             } catch (error) {
-              const wait = autoRetryDelay(error);
+              const wait = autoRetryDelay(error, retryBudget);
               if (
                 error.name === "AbortError" ||
                 attempt >= SEND_GATE_MAX_ATTEMPTS - 1 ||
@@ -6994,6 +7369,7 @@ globalThis.FreewayFallbackNote = {
               ) {
                 throw error;
               }
+              retryBudget -= wait;
               await waitForCooldown(node, bubble, wait, state.controller.signal);
               answer = "";
               model = null;
@@ -7022,11 +7398,14 @@ globalThis.FreewayFallbackNote = {
             addMeta(node, "request failed", true);
             if (["rate-limit", "upstream_rate", "rate_limited"].includes(String(error.code || ""))) {
               // Say when the next send is allowed and hold the queue until then.
-              startSendGate(error.retryAfterMs || 60_000);
+              startSendGate(error.retryAfterMs || 2_000);
             }
           }
         } finally {
           state.streaming = false;
+          if (!$("picker").classList.contains("hidden")) {
+            void refreshProviderState().then(() => renderPicker());
+          }
           state.controller = null;
           renderSendGate();
           $("stopBtn").disabled = true;
@@ -7612,6 +7991,7 @@ globalThis.FreewayFallbackNote = {
       $("recoverDrop").addEventListener("click", dropRecovered);
       $("keySave").addEventListener("click", saveKey);
       $("keyTry").addEventListener("click", tryWithoutKey);
+      $("keyLocal").addEventListener("click", tryLocal);
       $("keyCancel").addEventListener("click", () => {
         $("keyOverlay").classList.add("hidden");
         if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
@@ -7891,6 +8271,9 @@ globalThis.FreewayFallbackNote = {
         if (state.models.length === 0) await start();
         if (state.models.length === 0) return;
         $("picker").classList.remove("hidden");
+        // Ask the app for the state behind the list — cooling, last error and
+        // the quota the provider really reports — before drawing the rows.
+        await refreshProviderState();
         renderPicker();
         $("search").focus();
       });

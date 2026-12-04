@@ -5,6 +5,7 @@ change. The running app reports its version in the header badge and at `GET /api
 
 | Version | Date | Summary |
 |---|---|---|
+| 2.38.32 | 2026-12-03 | A rewritten git origin is refused, stale fallback notices clear when a chat changes, a torn config recovers from its backup, the cloud budget counts every deployment key and refuses an unconfirmed insert, provider cooldowns are honored exactly, and a release with no notes fails |
 | 2.38.31 | 2026-11-19 | A Node test drives topic detection and the picker against a stub document with injected dice and clock, and the picker rolls the contextual pool once per message instead of twice |
 | 2.38.30 | 2026-11-19 | A browser stage puts a 6k-character assistant reply over a debugging draft, so a tip that describes the draft cannot come from the reply |
 | 2.38.29 | 2026-11-19 | Chatty suggests free models the picker really lists instead of Claude Sonnet and GPT-4o, treats gpt-oss as its own family, and reads the composer draft even after a long reply |
@@ -280,6 +281,61 @@ change. The running app reports its version in the header badge and at `GET /api
 | 1.8.1 | 2026-11-03 | Version badge in the header; `AGENTS.md`, `TODO.md`, `VERSIONS.md` |
 | 1.8.0 | 2026-11-03 | Survives a restart, recovers cut-off answers, refuses stale saves |
 | 1.7.0 | 2026-11-03 | 256 KB chat body cap, strict CSP, secret redaction |
+
+## 2.38.32 — 2026-12-03
+
+A checkout could push somewhere other than the repository it names. The child
+git gets no global or system config, but a clone's own `.git/config` is still
+read, and that is where a `url.*.insteadOf` rule lives, so `remote get-url`
+could report github.com while the push went elsewhere. Both values are now
+compared, and a checkout where they disagree is refused with "This checkout
+rewrites its GitHub origin; re-clone it through Freeway."
+
+The fallback notice names a turn from one chat, yet switching, deleting,
+branching or starting a chat left it counting down off screen. Both editions
+clear it on those paths now. The same review made a saved provider id
+distinguishable from a live one: `/api/config` and `/api/providers` now report
+`savedProvider` alongside `savedProviderAvailable`, instead of leaving a stale
+id indistinguishable from the active provider. It also corrected the Cohere and
+SambaNova cards that promised no card is needed, and pointed the settings tour
+at the quota pill it actually opens.
+
+A crash during a settings save could leave a torn `config.json`, which read as
+a fresh install and dropped every stored key. Saves are now written beside the
+config, the previous copy is kept as `config.json.bak`, and the file is
+swapped in with one rename; a parse failure falls back to that copy. An import
+validates the chats before it writes settings or the model, a JSON array is
+refused where an object belongs, and a client that hangs up mid-upload is no
+longer logged as a 500 or answered on a dead socket. Undo removes only the empty
+directories the workspace itself created.
+
+In the cloud edition, only an OpenRouter deployment key counted as shared for
+the visitor budget, so a Groq key hid the budget entirely, and `/api/quota`
+answered any method. Both follow the same key check now, a cancelled stream can
+no longer reject on enqueue, and the development D1 shim reports the row count
+the budget reads. `release.sh` names its archive after the checkout folder, so
+a clone called `freeway-main` zips instead of failing.
+
+An unconfirmed shared-key budget insert is now a refusal, not a free turn.
+`takeBudget` read a missing D1 row count as one changed row, so a database
+answering in an unexpected shape could hand out unlimited turns; it now answers
+with the normal visitor-budget refusal, and a cloud check drives that with a
+stub database that omits `meta.changes`. The Worker also dropped `fallbackFrom`
+and its `x-fallback-from` header: only the selected provider is attempted in a
+turn, so the field was always null; `fallbackRetryAfterMs` still follows
+`retriedFrom`.
+
+Cooldowns used to invent a minute when the provider sent no delay and cap a
+provider's real Retry-After at 15 minutes. Both editions now keep the provider's
+delay exactly (a 90-minute header reads 90m 00s) and use at most two seconds when
+no delay was sent. Automatic retries still stop after one minute, so a long
+provider limit is reported instead of stalling the turn. A provider that never
+answers is cut off at 120 seconds with "The provider did not answer within 120
+seconds." instead of the engine's abort text.
+
+The changelog caught up in the same batch: sections for 2.38.24 through 2.38.31,
+a version check that fails when the released version has no section or an empty
+one, and a table sorted newest-first like the sections below it.
 
 ## 2.38.31 — 2026-11-19
 

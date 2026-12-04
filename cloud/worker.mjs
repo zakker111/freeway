@@ -34,7 +34,7 @@ import {
   limitLines,
 } from '../lib/providers.mjs';
 
-const VERSION = '2.38.31-cloud';
+const VERSION = '2.38.32-cloud';
 const UPSTREAM = 'https://openrouter.ai/api/v1';
 const MAX_BODY_BYTES = 1_500_000;
 const MAX_MESSAGES = 60;
@@ -89,19 +89,19 @@ function json(body, status = 200, extra = {}) {
   });
 }
 
-/** Turn either Retry-After form (seconds or HTTP date) into a bounded delay. */
-function retryAfterMsFrom(headers, fallbackMs = 60_000) {
+/** Turn either Retry-After form (seconds or HTTP date) into the provider's delay. */
+function retryAfterMsFrom(headers, fallbackMs = 2_000) {
   const raw = headers?.get?.('retry-after');
   if (raw) {
     const seconds = Number(raw);
-    if (Number.isFinite(seconds) && seconds > 0) return Math.min(Math.round(seconds * 1000), 15 * 60_000);
+    if (Number.isFinite(seconds) && seconds > 0) return Math.round(seconds * 1000);
     const date = Date.parse(raw);
     if (Number.isFinite(date)) {
       const wait = date - Date.now();
-      if (wait > 0) return Math.min(wait, 15 * 60_000);
+      if (wait > 0) return wait;
     }
   }
-  return Math.min(Math.max(Number(fallbackMs) || 60_000, 1_000), 15 * 60_000);
+  return Math.min(Math.max(Number(fallbackMs) || 2_000, 1), 2_000);
 }
 
 function retryHeader(ms) {
@@ -844,7 +844,7 @@ async function handleChat(request, env) {
     // would otherwise invent. Other statuses must not start a cooldown.
     const retryAfterMs =
       upstream.status === 429 || upstream.status >= 500
-        ? retryAfterMsFrom(upstream.headers, upstream.status === 429 ? 60_000 : 30_000)
+        ? retryAfterMsFrom(upstream.headers)
         : null;
     const errorBody = {
       error: code,

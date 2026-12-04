@@ -18,6 +18,10 @@ const chatty = fs.readFileSync(path.join(root, 'shared', 'chatty.js'), 'utf8');
 if (chatty.includes('</script')) throw new Error('shared/chatty.js contains a literal </script>');
 const cooling = fs.readFileSync(path.join(root, 'shared', 'cooling.js'), 'utf8');
 if (cooling.includes('</script')) throw new Error('shared/cooling.js contains a literal </script>');
+const providerStrip = fs.readFileSync(path.join(root, 'shared', 'provider-strip.js'), 'utf8');
+if (providerStrip.includes('</script')) {
+  throw new Error('shared/provider-strip.js contains a literal </script>');
+}
 const fallbackNote = fs.readFileSync(path.join(root, 'shared', 'fallback-note.js'), 'utf8');
 if (fallbackNote.includes('</script')) throw new Error('shared/fallback-note.js contains a literal </script>');
 // The pages inline classic scripts, so the shared ESM source ships with its
@@ -25,6 +29,7 @@ if (fallbackNote.includes('</script')) throw new Error('shared/fallback-note.js 
 // of as a broken page; lib/pages.test.mjs re-parses every inline script,
 // which keeps this transform honest.
 const coolingClassic = toClassic(cooling, 'shared/cooling.js');
+const providerStripClassic = toClassic(providerStrip, 'shared/provider-strip.js');
 const fallbackNoteClassic = toClassic(fallbackNote, 'shared/fallback-note.js');
 
 // The standalone cloud preview page cannot borrow the app's inline core, so the
@@ -44,11 +49,15 @@ for (const relative of ['public/index.html', 'cloud/public/index.html']) {
   const bridgeMarker = /<script type="application\/json" id="preview-bridge">[\s\S]*?<\/script>/;
   const chattyMarker = /<script id="chatty-core">[^]*?<[/]script>/;
   const coolingMarker = /<script id="cooling-core"[^>]*>[\s\S]*?<\/script>/;
+  const providerStripMarker = /<script id="provider-strip-core"[^>]*>[\s\S]*?<\/script>/;
   const fallbackNoteMarker = /<script id="fallback-note-core"[^>]*>[\s\S]*?<\/script>/;
   if (!coreMarker.test(page)) throw new Error(`${relative}: missing <script id="preview-core">`);
   if (!bridgeMarker.test(page)) throw new Error(`${relative}: missing <script id="preview-bridge">`);
   if (!chattyMarker.test(page)) throw new Error(`${relative}: missing <script id="chatty-core">`);
   if (!coolingMarker.test(page)) throw new Error(`${relative}: missing <script id="cooling-core">`);
+  if (!providerStripMarker.test(page)) {
+    throw new Error(`${relative}: missing <script id="provider-strip-core">`);
+  }
   if (!fallbackNoteMarker.test(page)) throw new Error(`${relative}: missing <script id="fallback-note-core">`);
   // A function replacer is required: `$'` and other dollar sequences inside
   // the core would otherwise be interpreted as replacement patterns.
@@ -61,9 +70,13 @@ for (const relative of ['public/index.html', 'cloud/public/index.html']) {
     .replace(chattyMarker, () => `<script id="chatty-core">\n${chatty}\n</script>`)
     .replace(coolingMarker, () => `<script id="cooling-core">\n${coolingClassic}\n</script>`)
     .replace(
+      providerStripMarker,
+      () => `<script id="provider-strip-core">\n${providerStripClassic}\n</script>`,
+    )
+    .replace(
       fallbackNoteMarker,
       () => `<script id="fallback-note-core">\n${fallbackNoteClassic}\n</script>`,
     );
   fs.writeFileSync(file, next);
-  console.log(`synced preview core + bridge + Chatty into ${relative}`);
+  console.log(`synced preview core + bridge + Chatty + provider strip into ${relative}`);
 }

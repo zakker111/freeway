@@ -12,13 +12,15 @@
  * build/sync-preview.mjs inlines a classic-script copy into both pages.
  */
 
-/** Cooldowns never outlive this, however generous the provider header. */
-const COOLDOWN_CAP_MS = 15 * 60_000;
+/** The only invented cooldown: a provider that sent no usable delay. */
+const DEFAULT_COOLDOWN_MS = 2_000;
 
-/** Absolute time a cooldown starting now ends: now + wait, floor and cap applied. */
-function cooldownUntil(nowMs, retryAfterMs, fallbackMs, minMs = 0) {
-  const wait = Number(retryAfterMs) > 0 ? Number(retryAfterMs) : Number(fallbackMs) || 0;
-  return nowMs + Math.min(Math.max(wait, minMs), COOLDOWN_CAP_MS);
+/** Absolute end of a cooldown: the provider's exact delay, or at most 2s. */
+function cooldownUntil(nowMs, retryAfterMs, fallbackMs = DEFAULT_COOLDOWN_MS) {
+  const explicit = Number(retryAfterMs);
+  if (explicit > 0) return nowMs + explicit;
+  const fallback = Number(fallbackMs);
+  return nowMs + (fallback > 0 ? Math.min(fallback, DEFAULT_COOLDOWN_MS) : DEFAULT_COOLDOWN_MS);
 }
 
 /** True while an until timestamp is still in the future; junk counts as expired. */
@@ -29,14 +31,154 @@ function isCooling(untilMs, nowMs) {
 /** Composer countdown label for a cooldown ending at untilMs. */
 function retryLabel(untilMs, nowMs) {
   const left = Number(untilMs) - nowMs;
-  return left > 0 ? `retry in ${Math.ceil(left / 1000)}s` : 'ready';
+  if (left <= 0) return 'ready';
+  const total = Math.ceil(left / 1000);
+  const minutes = Math.floor(total / 60);
+  const seconds = total % 60;
+  return `retry in ${minutes ? `${minutes}m ${String(seconds).padStart(2, '0')}s` : `${seconds}s`}`;
 }
 
 globalThis.FreewayCooling = {
-  COOLDOWN_CAP_MS,
+  DEFAULT_COOLDOWN_MS,
   cooldownUntil,
   isCooling,
   retryLabel,
+};
+
+</script>
+    <script id="provider-strip-core">
+/* Provider strip — one row layout and one set of labels for both pickers.
+ *
+ * Desktop and cloud track provider state differently (server-owned cooling
+ * entries versus a local until map, deployment keys versus a local key), so
+ * each page maps its own state into `facts`. Everything after that — dot
+ * precedence, cooling countdown, last error, skipped model, local status,
+ * key source, quota wording, row sorting and markup — lives here.
+ *
+ * Pure ESM: build/sync-preview.mjs inlines a classic-script copy into both
+ * pages after the cooling core whose countdown label this reuses.
+ */
+
+/** Display form of a model id, identical in both editions. */
+function stripModelId(id) {
+  return String(id || '').replace(/:free$/, '');
+}
+
+/** "54s ago", "3m ago", "2h ago"; missing times read as just now. */
+function agoLabel(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return 'just now';
+  const seconds = Math.round(ms / 1000);
+  if (seconds < 60) return `${seconds}s ago`;
+  const minutes = Math.round(seconds / 60);
+  return minutes < 60 ? `${minutes}m ago` : `${Math.round(minutes / 60)}h ago`;
+}
+
+/**
+ * The strip's facts for one provider, as each page can report them:
+ *
+ *   cooling  [{model, until}]  active cooldowns, soonest first
+ *   error    {status, at}      newest failed attempt, or null
+ *   skipped  [model]           models this turn's chain excluded, or null
+ *   keyed    boolean           whether that provider can be called at all
+ *   local    {available, modelCount} or null
+ *   access   string            "add key", "your key", "deployment key", …
+ *   quota    {rejected} | {freeDaily} | {credits} | {noLimit} | null
+ *
+ * A fact the edition does not have stays null instead of becoming a guess.
+ */
+function dotClass(facts) {
+  if ((facts.cooling || []).length) return 'cooling';
+  if (facts.error) return 'error';
+  return facts.keyed ? 'ok' : 'idle';
+}
+
+/** HTML for one row's meta line, in the order both editions read it. */
+function partsFor(facts, now, escape) {
+  const parts = [];
+  const cooling = facts.cooling || [];
+  if (cooling.length) {
+    const soonest = cooling[0];
+    const model = soonest.model ? ` · ${escape(stripModelId(soonest.model))}` : '';
+    parts.push(
+      `<b>${cooling.length}</b> cooling${model} ` +
+        `<span data-until="${soonest.until}">${FreewayCooling.retryLabel(soonest.until, now)}</span>`,
+    );
+  }
+  if (facts.error) parts.push(`last error <b>${escape(facts.error.status)}</b> · ${agoLabel(now - facts.error.at)}`);
+  const skipped = (facts.skipped || []).filter(Boolean);
+  if (skipped.length) parts.push(`skipped this turn: ${escape(skipped.map(stripModelId).join(', '))}`);
+  if (facts.local) {
+    parts.push(
+      facts.local.available
+        ? facts.local.modelCount
+          ? `${facts.local.modelCount} model${facts.local.modelCount === 1 ? '' : 's'} pulled`
+          : 'running · no models pulled'
+        : 'not running · start with <code>ollama serve</code>',
+    );
+  }
+  if (facts.access) parts.push(escape(facts.access));
+  const quota = facts.quota;
+  if (quota?.rejected) parts.push('key rejected');
+  else if (typeof quota?.freeDaily === 'number') parts.push(`<b>${quota.freeDaily}</b> free requests left today`);
+  else if (typeof quota?.credits === 'number') parts.push(`<b>${Number(quota.credits).toFixed(2)}</b> credits left`);
+  else if (quota?.noLimit) parts.push('no credit limit');
+  return parts;
+}
+
+/**
+ * Draw the strip. `groups` is [{label?, rows: [{id, label, title, facts}]}];
+ * the active provider is moved to the top of its group, as before.
+ */
+function renderStrip(list, groups, { activeId, escape, onPick }) {
+  list.textContent = '';
+  for (const group of groups || []) {
+    const rows = [...(group.rows || [])].sort(
+      (a, b) => Number(b.id === activeId) - Number(a.id === activeId),
+    );
+    if (!rows.length) continue;
+    if (group.label) {
+      const heading = document.createElement('div');
+      heading.className = 'group-label';
+      heading.textContent = group.label;
+      list.appendChild(heading);
+    }
+    for (const item of rows) {
+      const facts = item.facts || {};
+      const row = document.createElement('div');
+      row.className = 'ps-row' + (item.id === activeId ? ' current' : '');
+      row.dataset.provider = item.id;
+      row.setAttribute('role', 'button');
+      row.tabIndex = 0;
+      if (item.title) row.title = item.title;
+      const dot = document.createElement('span');
+      dot.className = `ps-dot ${dotClass(facts)}`;
+      const name = document.createElement('span');
+      name.className = 'ps-name';
+      name.textContent = item.label;
+      const meta = document.createElement('span');
+      meta.className = 'ps-meta';
+      meta.innerHTML = partsFor(facts, Date.now(), escape).join(' · ');
+      row.append(dot, name, meta);
+      const pick = () => {
+        if (item.id !== activeId) onPick?.(item.id);
+      };
+      row.addEventListener('click', pick);
+      row.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          pick();
+        }
+      });
+      list.appendChild(row);
+    }
+  }
+}
+
+globalThis.FreewayProviderStrip = {
+  stripModelId,
+  agoLabel,
+  partsFor,
+  renderStrip,
 };
 
 </script>
@@ -1463,6 +1605,27 @@ globalThis.FreewayFallbackNote = {
         box-shadow: var(--shadow-sm);
       }
       .modelMenu input:focus { border-color: var(--accent-line); box-shadow: 0 0 0 3px rgba(255, 255, 255, .16); outline: none; }
+      .providerState {
+        display: flex; flex-direction: column; gap: 2px; padding-bottom: 5px;
+        max-height: min(30vh, 200px); overflow-y: auto; border-bottom: 1px solid var(--line);
+      }
+      .providerState:empty { display: none; }
+      .providerState .ps-row {
+        display: flex; align-items: flex-start; gap: 7px; padding: 5px 7px;
+        border-radius: 8px; font-size: 12px; line-height: 1.4; color: var(--muted); cursor: pointer;
+      }
+      .providerState .ps-row:hover { background: var(--accent-soft); }
+      .providerState .ps-row.current { background: var(--accent-soft); }
+      .providerState .ps-dot { width: 7px; height: 7px; border-radius: 50%; margin-top: 4px; flex: none; background: var(--dim); }
+      .providerState .ps-dot.cooling { background: var(--accent); }
+      .providerState .ps-dot.error { background: var(--text); }
+      .providerState .ps-dot.idle { background: transparent; border: 1px solid var(--line-2); }
+      .providerState .ps-name { font-weight: 600; color: var(--text); white-space: nowrap; }
+      .providerState .ps-meta { min-width: 0; overflow-wrap: anywhere; }
+      .providerState .ps-meta b { color: var(--text); font-weight: 600; }
+      .providerState .psFoot { font-size: 12px; color: var(--dim); padding: 4px 7px 0; }
+      .modelRow.cooling { opacity: .7; }
+      .modelCtx.cool { color: var(--accent-strong); border: 1px solid var(--accent-line); border-radius: 999px; padding: 0 6px; }
       .modelList { max-height: min(56vh, 360px); overflow-y: auto; display: flex; flex-direction: column; gap: 1px; }
       .groupLabel { font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--dim); padding: 8px 8px 3px; }
       .modelRow { display: flex; align-items: center; gap: 8px; padding: 7px 8px; border-radius: 8px; cursor: pointer; font-size: 13px; }
@@ -2512,6 +2675,7 @@ globalThis.FreewayFallbackNote = {
           Loading…
         </button>
         <div class="modelMenu" id="modelMenu" hidden>
+          <div id="providerState" class="providerState" aria-label="Provider state"></div>
           <input
             id="modelSearch"
             type="search"
@@ -2927,9 +3091,18 @@ globalThis.FreewayFallbackNote = {
         quotaAt: 0,
         perModel: {},
         cooling: {},
+        // Which provider each cooling model belongs to, and the newest failed
+        // attempt, so the picker can report them without asking the Worker for
+        // data this tab already has.
+        coolingProviders: {},
+        lastError: null,
+        budget: null,
+        guard: null,
         // The model a cooling skip stood in for this turn; the fallback
         // notice reads it on success, then clears it.
-        skippedModel: '',
+        // The same fact kept for the picker: a completed fallback turn still
+        // needs to be able to explain which model it went around.
+        lastSkipped: '',
         attachment: null,
         sendGateUntil: 0,
         queue: STORED_QUEUE,
@@ -3770,6 +3943,7 @@ globalThis.FreewayFallbackNote = {
                 data = await res.json().catch(() => ({}));
                 if (!res.ok) throw requestError(res, data);
                 if (attempt > 0 && state.cooling) delete state.cooling[state.model];
+                if (attempt > 0 && state.coolingProviders) delete state.coolingProviders[state.model];
                 break;
               } catch (error) {
                 const wait = autoRetryDelay(error);
@@ -3824,9 +3998,11 @@ globalThis.FreewayFallbackNote = {
           if (fallbackFrom && answeredBy) meta.textContent += ' · via ' + answeredBy;
           if (retriedFrom) meta.textContent += ' · retried from ' + retriedFrom;
           if (compacted) meta.textContent += ' · memory: ' + compacted + ' earlier messages summarised';
-          const preferredTool = retriedFrom || state.skippedModel || '';
-          state.skippedModel = '';
-          if (preferredTool && fallbackMsTool) noteCooldown(preferredTool, fallbackMsTool);
+          const preferredTool = retriedFrom || state.lastSkipped || '';
+          // Keep the skip on the picker even though the fallback notice has
+          // consumed it: the picker answers "why not the other model?" later.
+          state.lastSkipped = preferredTool;
+            if (preferredTool && fallbackMsTool) noteCooldown(preferredTool, fallbackMsTool);
           if (preferredTool) showFallbackNote(fallbackAnswerModel || state.model, preferredTool);
           if (autoApprovedWrites) {
             meta.textContent += ` · ${autoApprovedWrites} write${autoApprovedWrites === 1 ? '' : 's'} auto-approved`;
@@ -3838,10 +4014,10 @@ globalThis.FreewayFallbackNote = {
         } catch (error) {
           if (error.name !== 'AbortError') bumpStats(false, Date.now() - startedAt);
           if (['rate-limit', 'upstream_rate', 'rate_limited'].includes(error.code)) {
-            noteCooldown(error.model || state.model, error.retryAfterMs || 60_000);
+            noteCooldown(error.model || state.model, error.retryAfterMs || 2_000, error.code);
             // Say when the next send is allowed instead of leaving the user to
             // guess, and hold the next message until then.
-            startSendGate(error.retryAfterMs || 60_000, error.code);
+            startSendGate(error.retryAfterMs || 2_000, error.code);
           }
           pending.bubble.classList.remove('cursor');
           if (error.name === 'AbortError') {
@@ -3986,14 +4162,14 @@ globalThis.FreewayFallbackNote = {
         if (gateLeft() || state.busy) return queueSend(images);
         if (images.length && !(await ensureVisionModel())) return;
         const cooling = state.cooling || {};
-        state.skippedModel = '';
+        state.lastSkipped = '';
         if (FreewayCooling.isCooling(cooling[state.model], Date.now())) {
           const alternative = state.models.find(
             (model) => model.id !== state.model && !FreewayCooling.isCooling(cooling[model.id], Date.now()),
           );
           if (alternative) {
             const skipped = state.model;
-            state.skippedModel = skipped;
+            state.lastSkipped = skipped;
             state.model = alternative.id;
             updateModelButton();
             banner(`Skipped cooling ${skipped} — using ${alternative.id}.`, 'close', () => {});
@@ -4002,16 +4178,20 @@ globalThis.FreewayFallbackNote = {
         return state.mode === "build" && readSettings().tools ? toolSend(images) : streamSend(images);
       }
 
-      const AUTO_RETRY_MAX_MS = 15 * 60_000;
-      function autoRetryDelay(error) {
+      // The longest wait a turn or the composer holds automatically. A provider
+      // that asks for more (a daily free quota often sends 90 minutes) is
+      // reported at once instead of parking the chat behind a 900s countdown.
+      const AUTO_RETRY_MAX_MS = 60_000;
+      function autoRetryDelay(error, budgetMs = AUTO_RETRY_MAX_MS) {
         const code = String(error?.code || error?.reason || '');
         // 429 can mean a provider limit or this Worker's one-minute address
         // throttle. Wait for either; a daily visitor budget also carries a
         // delay but must not hold the tab until midnight.
         if (!['rate-limit', 'upstream_rate', 'rate_limited'].includes(code)) return 0;
         const raw = Number(error?.retryAfterMs) || 0;
-        const ms = raw > 0 ? raw : 60_000;
-        return ms <= AUTO_RETRY_MAX_MS ? ms + 750 : 0;
+        const ms = raw > 0 ? raw : 2_000;
+        if (ms > AUTO_RETRY_MAX_MS || ms > budgetMs) return 0;
+        return ms + 750;
       }
 
       // ------------------------------------------------------- send gate
@@ -4118,7 +4298,7 @@ globalThis.FreewayFallbackNote = {
       }
 
       function startSendGate(ms, reason = '') {
-        const wait = Math.min(Math.max(Number(ms) || 60_000, 1_000), AUTO_RETRY_MAX_MS);
+        const wait = Number(ms) > 0 ? Number(ms) : 2_000;
         if (state.gateTimer) clearInterval(state.gateTimer);
         state.sendGateUntil = Date.now() + wait;
         state.gateReason = String(reason || '');
@@ -4508,7 +4688,7 @@ globalThis.FreewayFallbackNote = {
         const timer = el('span', '', '');
         pending.bubble.append(timer, document.createTextNode('s'));
         meta.textContent = 'automatic retry';
-        noteCooldown(error.model || state.model, ms);
+        noteCooldown(error.model || state.model, ms, error.code);
         announce(`Cooling down. Retrying in ${Math.ceil(ms / 1000)} seconds.`);
         while (true) {
           if (state.stopRequested) throw new DOMException('stopped', 'AbortError');
@@ -4589,6 +4769,9 @@ globalThis.FreewayFallbackNote = {
           let retriedFrom = '';
           let fallbackMs = 0;
           let compacted = 0;
+          // Automatic retries share one minute of waiting per turn; a longer
+          // provider limit is reported instead of waited out.
+          let retryBudget = AUTO_RETRY_MAX_MS;
           for (let attempt = 0; ; attempt += 1) {
             try {
               const res = await fetch('/api/chat', {
@@ -4646,10 +4829,12 @@ globalThis.FreewayFallbackNote = {
 
           if (!answer) throw new Error('The model returned no text. Try another free model.');
           if (attempt > 0 && state.cooling) delete state.cooling[state.model];
+          if (attempt > 0 && state.coolingProviders) delete state.coolingProviders[state.model];
           break;
             } catch (error) {
-              const wait = autoRetryDelay(error);
+              const wait = autoRetryDelay(error, retryBudget);
               if (error.name === 'AbortError' || attempt >= SEND_GATE_MAX_ATTEMPTS - 1 || !wait || answer) throw error;
+              retryBudget -= wait;
               await waitForCooldown(pending, meta, error, wait, state.abort?.signal);
               answer = '';
               info = null;
@@ -4688,9 +4873,9 @@ globalThis.FreewayFallbackNote = {
           if (fallbackFrom && answeredBy) meta.textContent += ' · via ' + answeredBy;
           if (retriedFrom) meta.textContent += ' · retried from ' + retriedFrom;
           if (compacted) meta.textContent += ' · memory: ' + compacted + ' earlier messages summarised';
-          const preferredStream = retriedFrom || state.skippedModel || '';
-          state.skippedModel = '';
-          if (preferredStream && fallbackMs) noteCooldown(preferredStream, fallbackMs);
+          const preferredStream = retriedFrom || state.lastSkipped || '';
+          state.lastSkipped = preferredStream;
+            if (preferredStream && fallbackMs) noteCooldown(preferredStream, fallbackMs);
           if (preferredStream) showFallbackNote(finalModel, preferredStream);
           addMeta(pending.wrap, '', answer);
           if (info && info.keySource === 'browser') meta.textContent += ' · your key';
@@ -4703,10 +4888,10 @@ globalThis.FreewayFallbackNote = {
         } catch (error) {
           if (error.name !== 'AbortError') bumpStats(false, Date.now() - startedAt);
           if (['rate-limit', 'upstream_rate', 'rate_limited'].includes(error.code)) {
-            noteCooldown(error.model || state.model, error.retryAfterMs || 60_000);
+            noteCooldown(error.model || state.model, error.retryAfterMs || 2_000, error.code);
             // A spent retry budget still owes the provider its delay: hold the
             // composer instead of leaving Send live for another instant 429.
-            startSendGate(error.retryAfterMs || 60_000, error.code);
+            startSendGate(error.retryAfterMs || 2_000, error.code);
           }
           pending.bubble.classList.remove('cursor');
           if (error.name === 'AbortError') {
@@ -5756,6 +5941,7 @@ globalThis.FreewayFallbackNote = {
           state.quota = null;
         }
         updateQuotaPill();
+        renderProviderStateIfOpen();
       }
 
       // How many shared-key turns this visitor has left today. The Worker counts
@@ -5772,6 +5958,7 @@ globalThis.FreewayFallbackNote = {
         } catch {
           state.budget = null;
         }
+        renderProviderStateIfOpen();
       }
 
       function updateQuotaPill() {
@@ -5799,10 +5986,19 @@ globalThis.FreewayFallbackNote = {
         return FreewayCooling.retryLabel(until, Date.now());
       }
 
-      function noteCooldown(model, ms = 60_000) {
+      function noteCooldown(model, ms = 2_000, reason = '') {
         if (!model) return;
         state.cooling = state.cooling || {};
-        state.cooling[model] = FreewayCooling.cooldownUntil(Date.now(), ms, 60_000, 5_000);
+        state.coolingProviders = state.coolingProviders || {};
+        const until = FreewayCooling.cooldownUntil(Date.now(), ms);
+        state.cooling[model] = until;
+        // The cooling map is keyed by model only; the provider is remembered
+        // alongside it so the picker's strip can name the right row.
+        state.coolingProviders[model] = state.provider;
+        // A server-side fallback knows the cooldown but not why it started;
+        // record no error rather than inventing one.
+        if (reason) state.lastError = { provider: state.provider, model, status: String(reason), at: Date.now() };
+        if ($('modelMenu') && !$('modelMenu').hidden) renderProviderState();
         if (!$('rail').hidden && !$('railStatus').hidden) renderStatus();
         renderWhy();
       }
@@ -5833,9 +6029,15 @@ globalThis.FreewayFallbackNote = {
       }
 
       setInterval(() => {
+        let expired = false;
         for (const node of document.querySelectorAll('[data-until]')) {
-          node.textContent = retryText(Number(node.dataset.until));
+          const until = Number(node.dataset.until);
+          if (until <= Date.now()) expired = true;
+          node.textContent = retryText(until);
         }
+        // A cooldown that just ended should leave the strip and its badge, not
+        // sit there reading "cooling ready" until the picker is reopened.
+        if (expired && !$('modelMenu').hidden) renderPicker();
       }, 1000);
 
       function bumpStats(ok, ms, model, usage) {
@@ -7085,7 +7287,93 @@ globalThis.FreewayFallbackNote = {
         ].filter((group) => group.rows.length);
       }
 
+      // ---- Provider state in the picker -------------------------------
+      // The same strip as the desktop app, fed by what this edition already
+      // has: the page's cooling map, the last failed attempt, /api/budget and
+      // /api/quota. Wording and markup live in shared/provider-strip.js.
+
+      function providerCooling(id) {
+        const now = Date.now();
+        const rows = [];
+        for (const [model, until] of Object.entries(state.cooling || {})) {
+          if (!FreewayCooling.isCooling(until, now)) continue;
+          // Entries recorded before the owner was tracked belong to whichever
+          // provider is selected now — that is where they were produced.
+          if ((state.coolingProviders?.[model] || state.provider) !== id) continue;
+          rows.push({ model, until });
+        }
+        return rows.sort((a, b) => a.until - b.until);
+      }
+
+      function providerKeyLabel(provider) {
+        // The public demo needs no credential at all; "add key" would be a lie.
+        if (provider.anonymous) return 'no key needed';
+        if (state.serverKeys.includes(provider.id)) return 'deployment key';
+        return keyFor(provider.id) ? 'your key' : 'add key';
+      }
+
+      function providerRow(provider) {
+        const free = state.quota?.freeDaily;
+        return {
+          id: provider.id,
+          label: provider.label,
+          title: `${provider.label} — ${provider.planLabel ?? 'free'}`,
+          facts: {
+            cooling: providerCooling(provider.id),
+            error:
+              state.lastError?.provider === provider.id
+                ? { status: state.lastError.status, at: state.lastError.at }
+                : null,
+            skipped: provider.id === state.provider && state.lastSkipped ? [state.lastSkipped] : null,
+            keyed:
+              Boolean(provider.anonymous) ||
+              state.serverKeys.includes(provider.id) ||
+              Boolean(keyFor(provider.id)),
+            local: null,
+            access: providerKeyLabel(provider),
+            quota:
+              provider.id === 'openrouter' && free && typeof free.remaining === 'number'
+                ? { freeDaily: free.remaining }
+                : null,
+          },
+        };
+      }
+
+      function renderProviderState() {
+        const list = $('providerState');
+        if (!list) return;
+        if (!state.providers.length) {
+          list.innerHTML = '';
+          return;
+        }
+        FreewayProviderStrip.renderStrip(
+          list,
+          [{ rows: state.providers.map(providerRow) }],
+          {
+            activeId: state.provider,
+            escape: escapeHtml,
+            onPick(id) {
+              $('provider').value = id;
+              $('provider').dispatchEvent(new Event('change'));
+              closePicker();
+            },
+          },
+        );
+        // The budget counts this visitor's shared-key turns, not a provider's,
+        // so it is one line under the rows rather than repeated on each one.
+        if (state.guard?.deploymentKey && state.budget) {
+          const foot = el('div', 'psFoot');
+          foot.innerHTML = `Shared deployment key · <b>${state.budget.remaining}</b>/${state.budget.limit} turns left today`;
+          list.append(foot);
+        }
+      }
+
+      function renderProviderStateIfOpen() {
+        if ($('modelMenu') && !$('modelMenu').hidden) renderProviderState();
+      }
+
       function renderPicker() {
+        renderProviderState();
         const list = $('modelList');
         list.innerHTML = '';
         const rows = [];
@@ -7103,6 +7391,16 @@ globalThis.FreewayFallbackNote = {
             row.append(name);
             if (model.context) row.append(el('span', 'modelCtx', fmtContext(model.context)));
             if (model.vision) row.append(el('span', 'modelCtx', 'vision'));
+            const cooledUntil = state.cooling?.[model.id];
+            if (Number.isFinite(cooledUntil) && FreewayCooling.isCooling(cooledUntil, Date.now())) {
+              row.classList.add('cooling');
+              const badge = el('span', 'modelCtx cool', 'cooling ');
+              const wait = el('span', '', retryText(cooledUntil));
+              wait.dataset.until = String(cooledUntil);
+              badge.append(wait);
+              badge.title = `${state.coolingProviders?.[model.id] || state.provider} — failed earlier in this session`;
+              row.append(badge);
+            }
 
             const pinned = pinnedIds().includes(model.id);
             const star = el('button', 'star', pinned ? '★' : '☆');
@@ -7142,6 +7440,10 @@ globalThis.FreewayFallbackNote = {
         $('modelMenu').hidden = false;
         $('modelBtn').setAttribute('aria-expanded', 'true');
         $('modelSearch').value = '';
+        // Budget and quota are reported by the Worker; refresh them before the
+        // strip draws so it never shows a stale number.
+        refreshQuota();
+        refreshBudget();
         renderPicker();
         $('modelSearch').focus();
       }
@@ -7190,6 +7492,9 @@ globalThis.FreewayFallbackNote = {
       function applyProvider(id) {
         saveThread();
         state.provider = id;
+        // A new provider starts a new conversation, so the previous provider's
+        // skip explanation no longer belongs in the picker.
+        state.lastSkipped = '';
         state.threadId = newId();
         // A new provider starts a new chat; the old notice names its turn.
         clearFallbackNote();

@@ -83,6 +83,7 @@ const commandsMod = stripModule(read('lib/commands.mjs'), 'lib/commands.mjs');
 const processesMod = stripModule(read('lib/processes.mjs'), 'lib/processes.mjs');
 const statusMod = stripModule(read('lib/status.mjs'), 'lib/status.mjs');
 const providersMod = stripModule(read('lib/providers.mjs'), 'lib/providers.mjs');
+const providerStateMod = stripModule(read('lib/provider-state.mjs'), 'lib/provider-state.mjs');
 const coolingMod = stripModule(read('shared/cooling.js'), 'shared/cooling.js');
 const app = stripModule(read('app.mjs'), 'app.mjs');
 
@@ -119,6 +120,7 @@ collectNames(commandsMod.code, 'lib/commands.mjs');
 collectNames(processesMod.code, 'lib/processes.mjs');
 collectNames(statusMod.code, 'lib/status.mjs');
 collectNames(providersMod.code, 'lib/providers.mjs');
+collectNames(providerStateMod.code, 'lib/provider-state.mjs');
 collectNames(coolingMod.code, 'shared/cooling.js');
 collectNames(app.code, 'app.mjs');
 
@@ -345,6 +347,10 @@ ${chatStore.code}
 /* ----------------------------------------------------- lib/providers.mjs */
 
 ${providersMod.code}
+
+/* --------------------------------------------------- lib/provider-state.mjs */
+
+${providerStateMod.code}
 
 /* ------------------------------------------------------- lib/checkpoints.mjs */
 

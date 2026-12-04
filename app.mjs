@@ -11,7 +11,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { gzipSync } from 'node:zlib';
 import { filterModels, buildChain, estimateTokens, supportsParam, cleanImages, toUpstreamMessage } from './lib/models.mjs';
-import { cooldownUntil, isCooling } from './shared/cooling.js';
+import { DEFAULT_COOLDOWN_MS, cooldownUntil, isCooling } from './shared/cooling.js';
 import { compactMessages } from './lib/memory.mjs';
 import { TOOL_DEFINITIONS, runTool, parseTextToolCalls, postAsText } from './lib/tools.mjs';
 import {
@@ -52,6 +52,7 @@ import { buildPdf } from './lib/pdf.mjs';
 import { createCommandRunner, parseAllowlist } from './lib/commands.mjs';
 import { createProcessManager, processLimits } from './lib/processes.mjs';
 import { createStatusLog } from './lib/status.mjs';
+import { providerStates } from './lib/provider-state.mjs';
 import { createBrowserManager, browserShouldRecheck } from './lib/browser.mjs';
 import { createCheckpointStore } from './lib/checkpoints.mjs';
 import { createRepairTracker, REPAIR_MAX_ATTEMPTS } from './lib/repair.mjs';
@@ -238,7 +239,7 @@ const ALLOWED_HOSTS = new Set(
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 const BASE_URL = (process.env.OPENROUTER_BASE_URL || 'https://openrouter.ai/api/v1').replace(/\/+$/, '');
 const APP_TOKEN = randomBytes(16).toString('hex');
-const VERSION = '2.38.31';
+const VERSION = '2.38.32';
 const MAX_BODY_BYTES = 8_000_000;
 // Chat bodies end up at OpenRouter, so they get a much tighter ceiling than a
 // local backup import.
@@ -387,11 +388,16 @@ async function previewLinkFor(entry, chatId = null, requested = undefined) {
  */
 const cooling = new Map();
 
-function coolDown(model, reason, retryAfterMs = null) {
+function coolDown(model, reason, retryAfterMs = null, providerId = null) {
   if (!model) return;
   const now = Date.now();
-  const fallback = reason === 'rate-limit' ? 60_000 : 30_000;
-  cooling.set(model, { at: now, until: cooldownUntil(now, retryAfterMs, fallback), reason });
+  // No provider delay means a short default, never an invented minute.
+  cooling.set(model, {
+    at: now,
+    until: cooldownUntil(now, retryAfterMs),
+    reason,
+    provider: providerId,
+  });
 }
 
 function coolingIds() {
@@ -924,23 +930,34 @@ function providerKey(provider) {
   return keyFor(provider, loadConfig(), process.env);
 }
 
-/** Is the local daemon answering? A missing one must not look like a bad key. */
+/** Is the local daemon answering, and what has been pulled into it? */
 const localProbes = new Map();
+// One wording for the same problem: the page shows this verbatim, so it names
+// the command instead of leaving the user with a raw fetch error.
+const LOCAL_DOWN_MESSAGE =
+  'Ollama is not running. Start it with `ollama serve` (install from ollama.com/download), then try again.';
+
 async function localProviderUp(provider) {
   const cached = localProbes.get(provider.id);
-  if (cached && Date.now() - cached.at < 5000) return cached.up;
-  let up = false;
+  if (cached && Date.now() - cached.at < 5000) return cached;
+  let status = { at: Date.now(), up: false, models: 0 };
   try {
     const response = await fetch(modelsUrl(provider), {
       headers: { accept: 'application/json' },
       signal: AbortSignal.timeout(800),
     });
-    up = response.ok;
+    if (response.ok) {
+      const body = await response.json().catch(() => ({}));
+      // Ollama's OpenAI-compatible /v1/models answers with `data`; its native
+      // /api/tags answers with `models`. Either way the length is the count.
+      const list = Array.isArray(body?.data) ? body.data : Array.isArray(body?.models) ? body.models : [];
+      status = { at: Date.now(), up: true, models: list.length };
+    }
   } catch {
-    up = false;
+    /* a missing daemon is not a bad key */
   }
-  localProbes.set(provider.id, { at: Date.now(), up });
-  return up;
+  localProbes.set(provider.id, status);
+  return status;
 }
 
 /** One cached model list per provider, dropped when the key changes. */
@@ -1264,9 +1281,16 @@ function classifyFailure(status, body, headers = null) {
   const metadata = body?.error?.metadata ?? {};
   const limitSource = metadata.limit_source ?? null;
   const message = body?.error?.message ?? `HTTP ${status}`;
-  const retryAfter = Number(headers?.get?.('retry-after'));
-  const retryAfterMs =
-    Number.isFinite(retryAfter) && retryAfter > 0 ? Math.min(retryAfter * 1000, 15 * 60_000) : null;
+  const retryHeader = headers?.get?.('retry-after');
+  const retryAfter = Number(retryHeader);
+  // Keep the provider's own wait (seconds or an HTTP date); the UI may show a
+  // long cooldown, and a shorter invented one sends the next turn into 429.
+  let retryAfterMs = Number.isFinite(retryAfter) && retryAfter > 0 ? Math.round(retryAfter * 1000) : null;
+  if (retryAfterMs === null && retryHeader) {
+    const at = Date.parse(retryHeader);
+    const wait = at - Date.now();
+    if (Number.isFinite(at) && wait > 0) retryAfterMs = wait;
+  }
   if (status === 402) {
     return { retry: limitSource === 'openrouter_in_flight_budget', reason: 'credit', message, limitSource, retryAfterMs };
   }
@@ -1299,6 +1323,15 @@ function collectToolCalls(delta, state) {
     if (call.function?.name) slot.function.name += call.function.name;
     if (call.function?.arguments) slot.function.arguments += call.function.arguments;
   }
+}
+
+// AbortSignal.timeout reports an engine string. A provider that stalls before
+// its headers and one that stalls mid-stream must read the same way, so both
+// failure paths share this mapping.
+function providerFailureMessage(error) {
+  return error?.name === 'TimeoutError'
+    ? `The provider did not answer within ${Math.round(UPSTREAM_TIMEOUT_MS / 1000)} seconds.`
+    : String(error?.message ?? error);
 }
 
 async function forwardStream(upstream, res, state) {
@@ -1382,6 +1415,11 @@ async function handleChat(req, res) {
       provider: provider.id,
       needsAccount: true,
     });
+  }
+  // Refuse a local turn with the fix rather than a generic "model unavailable"
+  // after a connection refused.
+  if (provider.local && !(await localProviderUp(provider)).up) {
+    return sendJson(res, 400, { error: LOCAL_DOWN_MESSAGE, provider: provider.id, local: true });
   }
 
   let messages = sanitizeMessages(body.messages);
@@ -1778,9 +1816,14 @@ async function handleChat(req, res) {
         }
       } catch (error) {
         if (controller.signal.aborted) break;
-        failed = { retry: true, reason: 'network', message: String(error?.message ?? error) };
+        failed = {
+          retry: true,
+          reason: 'network',
+          message: providerFailureMessage(error),
+        };
         statusLog.record({
           model: step.model,
+          provider: step.provider.id,
           status: 'network',
           ms: Date.now() - attemptStarted,
           attempt: attempt + 1,
@@ -1799,12 +1842,13 @@ async function handleChat(req, res) {
           await forwardStream(upstream, res, local);
         } catch (error) {
           if (!controller.signal.aborted) {
-            failed = { retry: false, reason: 'stream', message: String(error?.message ?? error) };
+            failed = { retry: false, reason: 'stream', message: providerFailureMessage(error) };
             streamFailed = true;
           }
         }
         statusLog.record({
           model: local.model ?? step.model,
+          provider: step.provider.id,
           // A stream that broke off is not a success, and the page says so.
           status: streamFailed || local.error ? 'stream' : 'ok',
           ms: Date.now() - attemptStarted,
@@ -1869,13 +1913,14 @@ async function handleChat(req, res) {
       failed = failure;
       statusLog.record({
         model: step.model,
+        provider: step.provider.id,
         status: failure.reason,
         ms: Date.now() - attemptStarted,
         attempt: attempt + 1,
       });
 
       if (failure.reason === 'rate-limit' || failure.reason === 'upstream') {
-        coolDown(step.model, failure.reason, failure.retryAfterMs);
+        coolDown(step.model, failure.reason, failure.retryAfterMs, step.provider.id);
       }
 
       // Nothing reached the page, so another provider may still answer. A 400
@@ -2172,6 +2217,7 @@ async function handleChat(req, res) {
           if (local.usage) lastUsage = local.usage;
           statusLog.record({
             model: local.model ?? chain[0],
+            provider: provider.id,
             status: 'ok',
             ms: Date.now() - nudgeStarted,
             attempt: 1,
@@ -2179,6 +2225,7 @@ async function handleChat(req, res) {
         } else {
           statusLog.record({
             model: chain[0],
+            provider: provider.id,
             status: 'stream',
             ms: Date.now() - nudgeStarted,
             attempt: 1,
@@ -2480,21 +2527,33 @@ async function route(req, res) {
     const config = loadConfig();
     const { savedId, provider } = savedProvider(config);
     const providers = await Promise.all(
-      PROVIDERS.map(async (entry) => ({
-        ...publicView(
-          entry,
-          Boolean(providerKey(entry)),
-          Boolean(accountFor(entry, config, process.env)),
-        ),
-        // Hosted providers are always "available"; only a local daemon can be off.
-        available: entry.local ? await localProviderUp(entry) : true,
-      })),
+      PROVIDERS.map(async (entry) => {
+        const local = entry.local ? await localProviderUp(entry) : null;
+        return {
+          ...publicView(
+            entry,
+            Boolean(providerKey(entry)),
+            Boolean(accountFor(entry, config, process.env)),
+          ),
+          // Hosted providers are always "available"; only a local daemon can be off.
+          available: local ? local.up : true,
+          // The first-run choice says how many models are already pulled; a
+          // count of zero is a real state, not the same as a stopped daemon.
+          ...(local ? { modelCount: local.models } : {}),
+        };
+      }),
     );
     return sendJson(res, 200, {
       provider: savedId ?? provider.id,
       savedProvider: savedId,
       savedProviderAvailable: !savedId || Boolean(getProvider(savedId)),
-      providers,
+      // One state block per provider, built from the cooling map and the
+      // session log this process already keeps. No extra probing.
+      providers: providerStates({
+        providers,
+        cooling: [...cooling].map(([model, entry]) => ({ model, ...entry })),
+        recent: statusLog.list(),
+      }),
     });
   }
 
@@ -2597,6 +2656,14 @@ async function route(req, res) {
       });
     }
     try {
+      // A stopped daemon is not an empty catalog: say how to start it instead
+      // of letting a raw fetch error reach the page.
+      if (provider.local) {
+        const local = await localProviderUp(provider);
+        if (!local.up) {
+          return sendJson(res, 503, { error: LOCAL_DOWN_MESSAGE, provider: provider.id, local: true });
+        }
+      }
       if (provider.id === 'openrouter') {
         const models = await getCatalog();
         const rows = filterModels(models, {
@@ -2655,9 +2722,10 @@ async function route(req, res) {
       cooling: coolingIds().map((id) => {
         const item = cooling.get(id);
         const at = item?.at ?? Date.now();
-        const until = item?.until ?? at + 60_000;
+        const until = item?.until ?? at + DEFAULT_COOLDOWN_MS;
         return {
           model: id,
+          provider: item?.provider ?? null,
           reason: item?.reason ?? null,
           at: new Date(at).toISOString(),
           until: new Date(until).toISOString(),
