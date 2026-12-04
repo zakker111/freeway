@@ -29,6 +29,11 @@
       "version": "2.38.31",
       "reason": "unreleased: fast Node coverage for topic detection and the picker",
       "until": "2026-12-18"
+    },
+    {
+      "version": "2.38.32",
+      "reason": "unreleased: exact provider cooldowns and bounded provider waits",
+      "until": "2026-12-18"
     }
   ]
 }
