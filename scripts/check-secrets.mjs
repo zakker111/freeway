@@ -24,7 +24,8 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const SELF = 'scripts/check-secrets.mjs';
-const SKIP_DIRS = new Set(['node_modules', 'dist']);
+// chrome/ is the local browser install AGENTS.md documents, not repo code.
+const SKIP_DIRS = new Set(['node_modules', 'dist', 'chrome']);
 const SCAN_EXT = new Set(['.sh', '.mjs', '.js', '.cjs', '.yml', '.yaml']);
 
 // A shell variable whose name ends in one of these, or a workflow secret.
