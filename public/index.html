@@ -3314,6 +3314,7 @@ globalThis.FreewayFallbackNote = {
             model: m.model ?? null,
             tools: m.tools ?? null,
             usage: m.usage ?? null,
+            ...(m.cutOff ? { cutOff: m.cutOff } : {}),
             ...(Array.isArray(m.images) && m.images.length ? { images: m.images } : {}),
           }));
           localStorage.setItem(
@@ -3368,6 +3369,9 @@ globalThis.FreewayFallbackNote = {
                         ok: tool.ok !== false,
                       }))
                   : null,
+                ...(m.role === "assistant" && typeof m.cutOff === "string" && m.cutOff.trim()
+                  ? { cutOff: m.cutOff.slice(0, 300) }
+                  : {}),
                 ...(m.role === "user" && Array.isArray(m.images) && typeof m.images[0] === "string"
                   ? { images: m.images.slice(0, 1) }
                   : {}),
@@ -4418,6 +4422,11 @@ globalThis.FreewayFallbackNote = {
               ? "connecting…"
               : "answered";
           wrap.appendChild(meta);
+          if (message.cutOff) {
+            // The answer stopped early: repeat the notice the live turn showed.
+            wrap.classList.add("error");
+            addMeta(wrap, message.cutOff, true);
+          }
 
           if (message.tools?.length) wrap.appendChild(renderToolRow(message.tools));
 
@@ -7086,6 +7095,9 @@ globalThis.FreewayFallbackNote = {
         setStatus("connecting…");
 
         let answer = "";
+        // Set when the stream broke after text arrived: the answer is saved with
+        // the reason, so a reload shows the notice instead of a finished reply.
+        let cutOff = null;
         let model = null;
         let usage = null;
         let aborted = false;
@@ -7093,6 +7105,24 @@ globalThis.FreewayFallbackNote = {
         let planReadyThisTurn = false;
         let chain = [];
         const log = [];
+
+        // One shape for the answer that gets saved, so a cut-off keeps the reason
+        // it stopped with the text and a reload can repeat the notice.
+        const answerMessage = (cutOff = null) => ({
+          role: "assistant",
+          content: answer,
+          model,
+          tools: toolsUsed.length ? toolsUsed : null,
+          log: log.length ? log : null,
+          usage:
+            usage && (usage.prompt_tokens || usage.completion_tokens)
+              ? {
+                  prompt_tokens: Number(usage.prompt_tokens) || 0,
+                  completion_tokens: Number(usage.completion_tokens) || 0,
+                }
+              : null,
+          ...(cutOff ? { cutOff } : {}),
+        });
 
         try {
           // Automatic retries share one minute of waiting per turn; a longer
@@ -7403,7 +7433,9 @@ globalThis.FreewayFallbackNote = {
             node.classList.add("error");
             if (error.keepText && answer.trim()) {
               // The text above is a real, partial answer: keep it and put the
-              // cut-off notice underneath instead of replacing it.
+              // cut-off notice underneath instead of replacing it. The reason
+              // rides with the saved message, so a reload can say it again.
+              cutOff = error.message;
               addMeta(node, error.message, true);
             } else {
               bubble.textContent = error.message;
@@ -7431,21 +7463,7 @@ globalThis.FreewayFallbackNote = {
 
           const stillHere = state.threadId === requestThread;
           if (stillHere && answer.trim()) {
-            const message = {
-              role: "assistant",
-              content: answer,
-              model,
-              tools: toolsUsed.length ? toolsUsed : null,
-              log: log.length ? log : null,
-              usage:
-                usage && (usage.prompt_tokens || usage.completion_tokens)
-                  ? {
-                      prompt_tokens: Number(usage.prompt_tokens) || 0,
-                      completion_tokens: Number(usage.completion_tokens) || 0,
-                    }
-                  : null,
-            };
-            state.messages.push(message);
+            state.messages.push(answerMessage(cutOff));
             node.dataset.index = String(state.messages.length - 1);
             if (model && priorAnswerModel && model !== priorAnswerModel && node.parentNode) {
               node.parentNode.insertBefore(createModelSwitchNode(model), node);

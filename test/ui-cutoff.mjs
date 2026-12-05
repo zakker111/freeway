@@ -292,6 +292,22 @@ async function main() {
       assert.match(answer.meta, /cut off/);
       assert.doesNotMatch(answer.text, /stopped responding/, 'the notice replaced the answer text');
     });
+
+    await check('a reload shows the cut-off again instead of a finished answer', async () => {
+      // Same tab and the same storage: the saved message carries the reason.
+      await cdp.send('Page.navigate', { url: `http://127.0.0.1:${started.port}/` });
+      await waitForPage(
+        cdp,
+        `/half an answer/.test(${answerExpression()}.text)`,
+        15_000,
+      );
+      await waitForPage(cdp, `/stopped responding mid-answer/.test(${answerExpression()}.meta)`, 8000);
+      const answer = await evaluate(cdp, answerExpression());
+      assert.equal(answer.text.trim(), 'half an answer', 'the reload lost the partial text: ' + JSON.stringify(answer));
+      assert.match(answer.meta, /cut off/, 'the reload presented the fragment as finished: ' + JSON.stringify(answer));
+      const count = await evaluate(cdp, "[...document.querySelectorAll('#thread .msg.assistant')].length");
+      assert.equal(count, 1, 'the cut-off answer was saved more than once');
+    });
   } catch (error) {
     console.error('FAIL browser cut-off harness:', error.stack || error.message);
     console.error('App exit:', app?.exitCode);

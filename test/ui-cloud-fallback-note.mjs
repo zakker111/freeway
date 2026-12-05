@@ -360,6 +360,18 @@ async function main() {
       assert.equal(await chatCalls(info), 1, 'a cut-off answer was retried');
     });
 
+    await check('a reload keeps the cloud cut-off notice', async () => {
+      // Same tab and the same browser storage: the saved message carries the reason.
+      await cdp.send('Page.navigate', { url: `http://127.0.0.1:${started.port}/` });
+      await waitForPage(cdp, `/Half an answer\\./.test(${lastMessageExpression()}.bubble)`, 15_000);
+      await waitForPage(cdp, `/cut off/.test(${lastMessageExpression()}.text)`, 8000);
+      const message = await evaluate(cdp, lastMessageExpression());
+      assert.match(message.bubble, /Half an answer\./, 'the reload lost the text: ' + JSON.stringify(message));
+      assert.match(message.text, /cut off/, 'the reload presented the fragment as finished: ' + JSON.stringify(message));
+      const count = await evaluate(cdp, "[...document.querySelectorAll('#thread .msg.assistant')].length");
+      assert.equal(count, 1, 'the cut-off answer was saved more than once');
+    });
+
     await check('a direct answer from the preferred model stays quiet', async () => {
       await openPage(info, `http://127.0.0.1:${started.port}/`);
       await setScenario(info, 'direct');

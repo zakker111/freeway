@@ -5,7 +5,7 @@ change. The running app reports its version in the header badge and at `GET /api
 
 | Version | Date | Summary |
 |---|---|---|
-| 2.38.33 | 2026-12-05 | A silent provider is given up on after 20 seconds instead of 120 without walking the fallback chain, a stream that goes quiet is cut after 30, one budget covers a round's attempts, a timeout test proves all three aborts, and a stream that dies mid-answer says so instead of passing for a finished answer; the cloud Worker and page get the same three waits and the same cut-off notice, and the status log counts which wait fired so the limits can be tuned |
+| 2.38.33 | 2026-12-05 | A silent provider is given up on after 20 seconds instead of 120 without walking the fallback chain, a stream that goes quiet is cut after 30, one budget covers a round's attempts, a timeout test proves all three aborts, and a stream that dies mid-answer says so instead of passing for a finished answer; the cloud Worker and page get the same three waits and the same cut-off notice, the status log counts which wait fired so the limits can be tuned, and a cut-off answer keeps its notice after a reload |
 | 2.38.32 | 2026-12-04 | A rewritten git origin is refused, stale fallback notices clear when a chat changes, a torn config recovers from its backup, the cloud budget counts every deployment key and refuses an unconfirmed insert, provider cooldowns are honored exactly, and a release with no notes fails |
 | 2.38.31 | 2026-11-19 | A Node test drives topic detection and the picker against a stub document with injected dice and clock, and the picker rolls the contextual pool once per message instead of twice |
 | 2.38.30 | 2026-11-19 | A browser stage puts a 6k-character assistant reply over a debugging draft, so a tip that describes the draft cannot come from the reply |
@@ -347,6 +347,13 @@ that went silent there held the turn open indefinitely. It now runs under its
 own guard with the same three waits, and a nudge that stalls before writing
 anything reports the timeout instead of "the model used tools but never wrote an
 answer".
+
+A cut-off answer used to live only in the open page: the partial text and its
+notice were DOM, so reopening the chat showed the fragment as a finished reply.
+The reason now travels with the message — `cutOff` on the assistant message,
+kept by `normalizeMessages`, the local snapshot and the cloud's saved chat — and
+both pages render the notice again when the chat is reopened. The browser
+cut-off regressions reload the page and check that the notice survived.
 
 ## 2.38.32 — 2026-12-04
 

@@ -4898,6 +4898,14 @@ globalThis.FreewayFallbackNote = {
             pending.bubble.innerHTML = renderMarkdown(answer);
             meta.textContent = '';
             addMeta(pending.wrap, error.message, answer);
+            // Saved with the reason, so reopening the chat says so again.
+            state.messages.push({
+              role: 'assistant',
+              content: answer,
+              usage: null,
+              cutOff: error.message,
+            });
+            saveThread();
           } else {
             pending.wrap.className = 'msg error';
             pending.bubble.textContent = '';
@@ -7065,6 +7073,11 @@ globalThis.FreewayFallbackNote = {
                     completion_tokens: Number(message.usage.completion_tokens) || 0,
                   }
                 : null,
+            ...(message.role === 'assistant' &&
+            typeof message.cutOff === 'string' &&
+            message.cutOff.trim()
+              ? { cutOff: message.cutOff.slice(0, 300) }
+              : {}),
             ...(message.role === 'user' &&
             Array.isArray(message.images) &&
             typeof message.images[0] === 'string' &&
@@ -7111,6 +7124,11 @@ globalThis.FreewayFallbackNote = {
           state.messages.forEach((message, index) => {
             const node = addMessage(message.role, message.content, message.images || []);
             if (message.role === 'assistant') addMeta(node.wrap, '', message.content);
+            if (message.cutOff) {
+              // The answer stopped early: say so again after a reload.
+              node.wrap.classList.add('error');
+              addMeta(node.wrap, message.cutOff);
+            }
             addActions(node.wrap, index, message.role);
           });
         }
