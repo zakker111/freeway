@@ -322,7 +322,8 @@ answering in an unexpected shape could hand out unlimited turns; it now answers
 with the normal visitor-budget refusal, and a cloud check drives that with a
 stub database that omits `meta.changes`. The Worker also dropped `fallbackFrom`
 and its `x-fallback-from` header: only the selected provider is attempted in a
-turn, so the field was always null; `fallbackRetryAfterMs` still follows
+turn, so the field was always null and the cloud page no longer reads it;
+`fallbackRetryAfterMs` still follows
 `retriedFrom`.
 
 Cooldowns used to invent a minute when the provider sent no delay and cap a

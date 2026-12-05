@@ -3910,8 +3910,6 @@ globalThis.FreewayFallbackNote = {
 
         try {
           let answer = '';
-          let answeredBy = '';
-          let fallbackFrom = '';
           let retriedFrom = '';
           let fallbackAnswerModel = '';
           let fallbackMsTool = 0;
@@ -3951,8 +3949,6 @@ globalThis.FreewayFallbackNote = {
                 await waitForCooldown(pending, meta, error, wait, state.abort?.signal);
               }
             }
-            answeredBy = data.provider || '';
-            fallbackFrom = data.fallbackFrom || '';
             retriedFrom = data.retriedFrom || '';
             fallbackAnswerModel = data.model || '';
             fallbackMsTool = Number(data.fallbackRetryAfterMs) || 0;
@@ -3995,7 +3991,6 @@ globalThis.FreewayFallbackNote = {
               ? ` · ${Number(lastUsage.prompt_tokens) || 0} in / ${Number(lastUsage.completion_tokens) || 0} out`
               : '');
           meta.textContent += costNote(lastUsage);
-          if (fallbackFrom && answeredBy) meta.textContent += ' · via ' + answeredBy;
           if (retriedFrom) meta.textContent += ' · retried from ' + retriedFrom;
           if (compacted) meta.textContent += ' · memory: ' + compacted + ' earlier messages summarised';
           const preferredTool = retriedFrom || state.lastSkipped || '';
@@ -4764,8 +4759,6 @@ globalThis.FreewayFallbackNote = {
           if (settings.temperature !== null) outgoing.temperature = settings.temperature;
           let answer = '';
           let info = null;
-          let answeredBy = '';
-          let fallbackFrom = '';
           let retriedFrom = '';
           let fallbackMs = 0;
           let compacted = 0;
@@ -4785,8 +4778,6 @@ globalThis.FreewayFallbackNote = {
             throw requestError(res, data);
           }
           if (!res.body) throw new Error('This browser cannot read a streamed reply.');
-              answeredBy = res.headers.get('x-answer-provider') || '';
-              fallbackFrom = res.headers.get('x-fallback-from') || '';
               retriedFrom = res.headers.get('x-retried-from') || '';
               fallbackMs = Number(res.headers.get('x-fallback-retry-after-ms')) || 0;
               compacted = Number(res.headers.get('x-memory-compacted') || 0);
@@ -4838,8 +4829,6 @@ globalThis.FreewayFallbackNote = {
               await waitForCooldown(pending, meta, error, wait, state.abort?.signal);
               answer = '';
               info = null;
-              answeredBy = '';
-              fallbackFrom = '';
               retriedFrom = '';
               fallbackMs = 0;
               compacted = 0;
@@ -4870,7 +4859,6 @@ globalThis.FreewayFallbackNote = {
               ? ` · ${Number(info.usage.prompt_tokens) || 0} in / ${Number(info.usage.completion_tokens) || 0} out`
               : '');
           meta.textContent += costNote(info && info.usage);
-          if (fallbackFrom && answeredBy) meta.textContent += ' · via ' + answeredBy;
           if (retriedFrom) meta.textContent += ' · retried from ' + retriedFrom;
           if (compacted) meta.textContent += ' · memory: ' + compacted + ' earlier messages summarised';
           const preferredStream = retriedFrom || state.lastSkipped || '';
