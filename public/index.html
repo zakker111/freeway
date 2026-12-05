@@ -5211,6 +5211,12 @@ globalThis.FreewayFallbackNote = {
           summaryLine.textContent = s.requests
             ? `${s.ok}/${s.requests} ok · ${s.successRate}% · avg ${s.avgMs ?? "–"} ms`
             : "no attempts yet this session";
+          // Which wait ran out, so the limits can be tuned from what happened.
+          if (s.timeouts?.total) {
+            summaryLine.textContent +=
+              ` · timeouts: ${s.timeouts.firstByte} first-byte, ${s.timeouts.idle} idle, ` +
+              `${s.timeouts.budget} budget, ${s.timeouts.cutOff} cut-off`;
+          }
 
           const planList = $("stPlans");
           if (planList) {

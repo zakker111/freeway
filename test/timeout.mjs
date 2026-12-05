@@ -200,6 +200,13 @@ async function turn(app, modelId, content = 'hello') {
 
 const errorOf = (result) => result.events.find((event) => event.type === 'error') ?? null;
 
+/** The session status log, which the Status tab and a tuning pass both read. */
+async function status(app) {
+  const response = await fetch(`${app.base}/api/status`);
+  assert.equal(response.status, 200, 'the status route refused to answer');
+  return response.json();
+}
+
 const results = [];
 async function check(name, fn) {
   try {
@@ -228,6 +235,14 @@ async function main() {
         result.ms >= 17_000 && result.ms <= 27_000,
         `the abort fired at ${result.ms}ms, expected about 20000ms`,
       );
+      // A limit can only be tuned if the status log says it fired, and against
+      // which number.
+      const log = await status(app);
+      assert.equal(log.summary.timeouts.firstByte, 1, 'the first-byte timeout was not counted');
+      assert.equal(log.summary.timeouts.total, 1);
+      assert.equal(log.limits.timeouts.firstByteMs, 20_000, 'the status route hides the limit it counts against');
+      assert.equal(log.limits.timeouts.idleMs, 30_000);
+      assert.equal(log.recent.at(-1).timeout, 'first-byte', 'the attempt row does not say which wait fired');
     } finally {
       app.stop();
       mock.close();
@@ -266,6 +281,8 @@ async function main() {
       assert.ok(error, 'the turn ended without an error event');
       assert.match(error.message, /stopped sending data for 0\.3 seconds/);
       assert.ok(result.ms >= 200 && result.ms <= 1200, `the abort fired at ${result.ms}ms, expected about 300ms`);
+      const log = await status(app);
+      assert.equal(log.summary.timeouts.idle, 1, 'the idle timeout was not counted');
     } finally {
       app.stop();
       mock.close();
@@ -283,6 +300,10 @@ async function main() {
       assert.ok(error, 'the turn ended without an error event');
       assert.match(error.message, /stopped sending data for 0\.3 seconds/);
       assert.ok(result.ms >= 200 && result.ms <= 1500, `the abort fired at ${result.ms}ms, expected about 300ms`);
+      // The stalled error body is the same idle limit, on the body read.
+      const log = await status(app);
+      assert.equal(log.summary.timeouts.idle, 1, 'the stalled error body was not counted as an idle timeout');
+      assert.equal(log.recent.at(-1).timeout, 'idle', 'the attempt row does not say which wait fired');
     } finally {
       app.stop();
       mock.close();
@@ -309,6 +330,9 @@ async function main() {
         result.ms >= 200 && result.ms <= 1500,
         `the cut-off arrived at ${result.ms}ms, expected about 300ms`
       );
+      const log = await status(app);
+      assert.equal(log.summary.timeouts.cutOff, 1, 'the cut-off was not counted');
+      assert.equal(log.summary.timeouts.idle, 0, 'a cut-off was counted as an empty idle timeout');
     } finally {
       app.stop();
       mock.close();
@@ -329,6 +353,8 @@ async function main() {
         result.ms >= 500 && result.ms <= 3000,
         `the turn took ${result.ms}ms; the budget is 600ms`,
       );
+      const log = await status(app);
+      assert.equal(log.summary.timeouts.budget, 1, 'the budget stop was not counted');
     } finally {
       app.stop();
       mock.close();

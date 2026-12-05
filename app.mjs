@@ -1888,6 +1888,16 @@ async function handleChat(req, res) {
           reason: 'network',
           message: providerFailureMessage(new UpstreamStall('budget', TURN_BUDGET_MS)),
         };
+        // The budget ended this turn before another attempt could start, which
+        // is still the limit firing and worth counting.
+        statusLog.record({
+          model: step.model,
+          provider: step.provider.id,
+          status: 'network',
+          ms: Date.now() - roundStartedAt,
+          attempt: attempt + 1,
+          timeout: 'budget',
+        });
         break;
       }
       let upstream;
@@ -1948,6 +1958,8 @@ async function handleChat(req, res) {
           status: 'network',
           ms: Date.now() - attemptStarted,
           attempt: attempt + 1,
+          // Which wait ended the attempt, for tuning the limits from real traffic.
+          timeout: stall?.kind ?? null,
         });
         if (stall) break;
         if (next) {
@@ -1960,12 +1972,18 @@ async function handleChat(req, res) {
       if (upstream.ok) {
         const local = { text: '', model: null, usage: null, error: null, toolCalls: [] };
         let streamFailed = false;
+        // Which wait ended the stream, when one did.
+        let streamTimeout = null;
         guard.arm();
         try {
           await forwardStream(upstream, res, local, guard.chunk);
         } catch (error) {
           if (!controller.signal.aborted) {
             streamFailed = true;
+            const stall = stallOf(error);
+            // A cut-off is its own count: only the idle limit can fire after
+            // text has reached the page.
+            streamTimeout = stall ? (local.text.trim() ? 'cut-off' : stall.kind) : null;
             // Text that already reached the page makes this a cut-off answer,
             // not a provider that never answered at all.
             failed = local.text.trim()
@@ -1982,6 +2000,7 @@ async function handleChat(req, res) {
           status: streamFailed || local.error ? 'stream' : 'ok',
           ms: Date.now() - attemptStarted,
           attempt: attempt + 1,
+          timeout: streamTimeout,
         });
         roundText = local.text;
         roundModel = local.model;
@@ -2885,6 +2904,8 @@ async function route(req, res) {
         buildSteps: MAX_BUILD_STEPS,
         buildMs: MAX_BUILD_MS,
         repairAttempts: REPAIR_MAX_ATTEMPTS,
+        // The waits the timeout counts above are measured against.
+        timeouts: { firstByteMs: FIRST_BYTE_MS, idleMs: STREAM_IDLE_MS, budgetMs: TURN_BUDGET_MS },
         processes: processLimits.MAX_PROCESSES,
         processLogBytes: processLimits.MAX_LOG_BYTES,
       },
