@@ -3532,6 +3532,19 @@ globalThis.FreewayFallbackNote = {
         return { wrap, bubble };
       }
 
+      // Every path that replaces the transcript goes through here (opening a
+      // saved chat, branching one), so a stored cut-off keeps its notice however
+      // the chat came to be redrawn.
+      function renderMessageList(messages) {
+        $('thread').innerHTML = '';
+        messages.forEach((message, index) => {
+          const node = addMessage(message.role, message.content, message.images || []);
+          if (message.role === 'assistant') addMeta(node.wrap, message.cutOff || '', message.content);
+          if (message.cutOff) node.wrap.classList.add('error');
+          addActions(node.wrap, index, message.role);
+        });
+      }
+
       // One error shape for both the streaming and tool paths: the Worker's
       // Retry-After header is authoritative, and the body carries the same
       // number for a client that only read JSON.
@@ -4082,12 +4095,7 @@ globalThis.FreewayFallbackNote = {
           resetFileEditor();
           renderFiles();
           saveThread();
-          $('thread').innerHTML = '';
-          state.messages.forEach((item, at) => {
-            const node = addMessage(item.role, item.content);
-            if (item.role === 'assistant') addMeta(node.wrap, '', item.content);
-            addActions(node.wrap, at, item.role);
-          });
+          renderMessageList(state.messages);
           banner('Branched into a new chat.', 'close', () => {});
         } else if (button.dataset.act === 'regen') {
           if (message.role !== 'assistant') return;
@@ -4893,7 +4901,9 @@ globalThis.FreewayFallbackNote = {
           } else if (error.keepText && answer.trim()) {
             // The text above is a real, partial answer: keep it and put the
             // cut-off notice underneath instead of replacing it.
-            pending.wrap.className = 'msg error';
+            // The same classes the rebuilt transcript gives this message:
+            // .assistant keeps the answer's typography, .error marks it cut off.
+            pending.wrap.classList.add('error');
             pending.bubble.classList.remove('cursor');
             pending.bubble.innerHTML = renderMarkdown(answer);
             meta.textContent = '';
@@ -7120,17 +7130,7 @@ globalThis.FreewayFallbackNote = {
         if (!state.messages.length) {
           renderEmptyState();
         } else {
-          $('thread').innerHTML = '';
-          state.messages.forEach((message, index) => {
-            const node = addMessage(message.role, message.content, message.images || []);
-            if (message.role === 'assistant') addMeta(node.wrap, '', message.content);
-            if (message.cutOff) {
-              // The answer stopped early: say so again after a reload.
-              node.wrap.classList.add('error');
-              addMeta(node.wrap, message.cutOff);
-            }
-            addActions(node.wrap, index, message.role);
-          });
+          renderMessageList(state.messages);
         }
         closeSidebar(true);
         setHints();

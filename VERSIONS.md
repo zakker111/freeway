@@ -352,8 +352,11 @@ A cut-off answer used to live only in the open page: the partial text and its
 notice were DOM, so reopening the chat showed the fragment as a finished reply.
 The reason now travels with the message — `cutOff` on the assistant message,
 kept by `normalizeMessages`, the local snapshot and the cloud's saved chat — and
-both pages render the notice again when the chat is reopened. The browser
-cut-off regressions reload the page and check that the notice survived.
+both pages render the notice again whenever the transcript is rebuilt. On the
+cloud page that is one loop now: opening a saved chat and branching one each had
+their own, and the branch redraw dropped the notice (and the attachment with
+it). The browser cut-off regressions reload the page and check the notice
+survived; the cloud one also branches the chat first.
 
 ## 2.38.32 — 2026-12-04
 

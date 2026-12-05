@@ -372,6 +372,26 @@ async function main() {
       assert.equal(count, 1, 'the cut-off answer was saved more than once');
     });
 
+    await check('branching keeps the cloud cut-off notice', async () => {
+      // Branch redraws the transcript from state.messages, a second render path
+      // next to opening a chat: the notice has to survive that redraw too.
+      const clicked = await evaluate(cdp, `(() => {
+        document.querySelector('#thread .bubble')?.setAttribute('data-branch-marker', '1');
+        const buttons = [...document.querySelectorAll('#thread .msg.assistant [data-act="branch"]')];
+        const button = buttons[buttons.length - 1];
+        if (!button) return false;
+        button.click();
+        return true;
+      })()`);
+      assert.equal(clicked, true, 'there was no branch action to click');
+      const rebuilt = await evaluate(cdp, "!document.querySelector('#thread [data-branch-marker]')");
+      assert.equal(rebuilt, true, 'branching did not rebuild the transcript');
+      await waitForPage(cdp, `/cut off/.test(${lastMessageExpression()}.text)`, 8000);
+      const message = await evaluate(cdp, lastMessageExpression());
+      assert.match(message.bubble, /Half an answer\./, 'branching lost the text: ' + JSON.stringify(message));
+      assert.match(message.text, /cut off/, 'branching presented the fragment as finished: ' + JSON.stringify(message));
+    });
+
     await check('a direct answer from the preferred model stays quiet', async () => {
       await openPage(info, `http://127.0.0.1:${started.port}/`);
       await setScenario(info, 'direct');
