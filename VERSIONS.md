@@ -371,12 +371,16 @@ is already bounded by the two waits above, so the only thing it could do was end
 a chain with a limit the user never asked for. What the guards do not catch is
 the one silence that is legitimate — a local model. Ollama loads it from disk
 before the first token, which on a cold, large model takes minutes, so the local
-provider now gets `LOCAL_FIRST_BYTE_MS` (5 minutes) and `LOCAL_IDLE_MS` (2
-minutes) while hosted providers keep 20 and 30. That is a provider-level
+provider now gets `LOCAL_FIRST_BYTE_MS` (5 minutes) while the idle wait stays
+the hosted 30 seconds: a dead local turn that sends headers and then stops is
+caught in 30 seconds, not 7 minutes. That is a provider-level
 allowance, not a per-model guess: no provider publishes a per-model timeout, and
 OpenRouter's keep-alive comments mean a slow first token is not silence anyway.
-`test/timeout.mjs` gained a local case that proves the local number is the one
-used, and `/api/status` publishes both allowances so a tuning pass can see them.
+`test/timeout.mjs` gained two local cases: one that proves the 5-minute
+first-byte number is the one used, and one that proves a turn that sends headers
+and then dies is still caught at the hosted 30-second idle wait, so the total
+cannot be 7 minutes. `/api/status` publishes both allowances so a tuning pass
+can see them.
 
 The post-tool nudge — the follow-up request that asks for words after a model
 only called tools — was the one request with no signal at all, so a provider

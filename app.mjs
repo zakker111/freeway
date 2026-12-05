@@ -264,8 +264,8 @@ const CATALOG_TTL_MS = 60 * 60 * 1000;
 // never cut. OpenRouter documents SSE keep-alive comments while a model is
 // queued, so a slow first token is not silence there either.
 // A local model is the one legitimate silence: Ollama loads it from disk before
-// the first token, which on a cold, large model can take minutes. Hosted
-// providers get the short waits; the local provider gets its own.
+// the first token, which on a cold, large model can take minutes. The idle
+// wait is not extended with it: a load is the only wait that needs minutes.
 // The env overrides exist so the timeout test can prove each abort in about a
 // second rather than minutes.
 const envMs = (name, fallback) => {
@@ -274,8 +274,11 @@ const envMs = (name, fallback) => {
 };
 const FIRST_BYTE_MS = envMs('FIRST_BYTE_MS', 20_000);
 const STREAM_IDLE_MS = envMs('STREAM_IDLE_MS', 30_000);
+// Only the load is silent: once headers arrive, a local model streams like any
+// other, so the idle wait stays the hosted 30 seconds. A dead local turn that
+// sends headers and then stops is caught in 30 seconds, not minutes.
 const LOCAL_FIRST_BYTE_MS = envMs('LOCAL_FIRST_BYTE_MS', 5 * 60_000);
-const LOCAL_IDLE_MS = envMs('LOCAL_IDLE_MS', 2 * 60_000);
+const LOCAL_IDLE_MS = envMs('LOCAL_IDLE_MS', 30_000);
 const guardLimits = (provider) =>
   provider?.local
     ? { firstByteMs: LOCAL_FIRST_BYTE_MS, idleMs: LOCAL_IDLE_MS }

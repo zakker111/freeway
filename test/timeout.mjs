@@ -248,6 +248,7 @@ async function main() {
       assert.equal(log.limits.timeouts.firstByteMs, 20_000, 'the status route hides the limit it counts against');
       assert.equal(log.limits.timeouts.idleMs, 30_000);
       assert.equal(log.limits.timeouts.localFirstByteMs, 300_000, 'the local allowance is not published');
+      assert.equal(log.limits.timeouts.localIdleMs, 30_000, 'the local idle allowance is not the hosted one');
       assert.equal(log.recent.at(-1).timeout, 'first-byte', 'the attempt row does not say which wait fired');
     } finally {
       app.stop();
@@ -367,7 +368,9 @@ async function main() {
   });
 
   // 7. A local model is loaded from disk before its first token, so the short
-  //    hosted wait is wrong for it; its own allowance must be the one used.
+  //    hosted wait is wrong for it; its own first-byte allowance must be the one
+  //    used. The idle wait is not extended with it, so a turn that sends
+  //    headers and then dies is still caught at the hosted 30 seconds.
   await check('a local model gets its own first-byte allowance', async () => {
     const mock = await startMock(['stall/never']);
     const app = await startApp(mock.base, {
@@ -384,6 +387,30 @@ async function main() {
       assert.ok(
         result.ms >= 700 && result.ms <= 3000,
         `the local wait fired at ${result.ms}ms, expected about 900ms`,
+      );
+    } finally {
+      app.stop();
+      mock.close();
+    }
+  });
+
+  await check('a local turn that sends headers and then dies is caught at the idle wait', async () => {
+    const mock = await startMock(['stall/headers']);
+    const app = await startApp(mock.base, {
+      OLLAMA_BASE_URL: mock.base,
+      FIRST_BYTE_MS: '200',
+      LOCAL_FIRST_BYTE_MS: '900',
+      STREAM_IDLE_MS: '300',
+      LOCAL_IDLE_MS: '300',
+    });
+    try {
+      const result = await turn(app, 'stall/headers', 'hello', 'ollama');
+      const error = errorOf(result);
+      assert.ok(error, 'the turn ended without an error event');
+      assert.match(error.message, /stopped sending data for 0\.3 seconds/, 'the local idle wait was not used');
+      assert.ok(
+        result.ms >= 250 && result.ms <= 1500,
+        `the idle wait fired at ${result.ms}ms, expected about 300ms`,
       );
     } finally {
       app.stop();
