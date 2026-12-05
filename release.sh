@@ -86,6 +86,7 @@ node --test lib/*.test.mjs 2>&1 | tail -6
 node test/cli.mjs
 node test/simulate.mjs
 APP_PATH=freeway.mjs node test/simulate.mjs
+node test/timeout.mjs
 NODE_OPTIONS=--experimental-sqlite node cloud/test.mjs
 
 echo "== windows zip =="

@@ -31,7 +31,7 @@ cd freeway
 ```
 
 It rewrites all three version strings, rebuilds `freeway.mjs` (the CLI/SEA bundle),
-runs all five suites (unit, CLI, both simulations, cloud) and rebuilds the ZIP. It fails
+runs all six suites (unit, CLI, both simulations, cloud, timeouts) and rebuilds the ZIP. It fails
 loudly if a suite fails — never ship on a red run. The cloud suite imports
 `cloud/dist/worker.mjs`, so `release.sh` rebuilds that bundle before the cloud test;
 running it by hand needs `node cloud/build.mjs` first.

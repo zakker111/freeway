@@ -12,6 +12,7 @@ proxies the model calls. No framework, no bundler, no dependencies, no user buil
 | End-to-end simulation | `node test/simulate.mjs` |
 | Simulation against the single file | `APP_PATH=freeway.mjs node test/simulate.mjs` |
 | Cloud Worker suite | `node cloud/build.mjs && node cloud/test.mjs` (or `npm --prefix cloud test` after a build) |
+| Upstream timeout check | `node test/timeout.mjs` (or `npm run test:timeouts`) |
 | Browser cooldown regression | `CHROME_BIN=/path/to/chrome npm run test:cooldown` |
 | Live cooldown-timer check | `node test/timers.mjs` (or `npm run test:timers`) |
 | Browser forbidden-probe regression | `CHROME_BIN=/path/to/chrome npm run test:forbidden` |
@@ -21,7 +22,7 @@ proxies the model calls. No framework, no bundler, no dependencies, no user buil
 | Rebuild the single file | `node build/bundle.mjs` |
 | Run | `node app.mjs` or `node freeway.mjs` |
 
-Run all five suites (unit, CLI, both simulations, cloud) before bumping the version, and always rebuild
+Run all six suites (unit, CLI, both simulations, cloud, timeouts) before bumping the version, and always rebuild
 `freeway.mjs` after `app.mjs`, `lib/` or `public/` changes — the bundle is
 generated, never edited by hand.
 
@@ -128,6 +129,7 @@ generated, never edited by hand.
 | `lib/strip-esm.mjs` | one ESM-to-classic helper (`toClassic`) for the bundler, the preview sync and the pages test |
 | `test/cli.mjs` | flags, routes, CSP, body limits, thread conflicts |
 | `test/simulate.mjs` | mock OpenRouter upstream: fallback, tools, streaming |
+| `test/timeout.mjs` | first-byte, idle and turn-budget aborts against a stalling mock |
 | `VERSIONS.md` | changelog and version policy |
 | `TODO.md` | the plan, in steps |
 

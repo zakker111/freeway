@@ -1,0 +1,303 @@
+#!/usr/bin/env node
+// Proves the three upstream waits really abort, because nothing covered them:
+//
+//   1. no answer at all      -> the first-byte limit fires (real 20s default)
+//   2. three silent models   -> the chain stops at the first one
+//   3. headers, then silence -> the idle limit cuts the stream
+//   4. a chain of fast errors -> the round budget ends it, once
+//   5. the app still answers afterwards
+//
+// Cases 2 to 5 shrink the waits through the env overrides so they run in about
+// two seconds; case 1 keeps the real defaults and takes ~20s. Run it directly
+// or through `npm run test:timeouts`.
+
+import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const APP = path.join(HERE, '..', 'app.mjs');
+const KEY = ['sk-or-v1-', 's'.repeat(32)].join('');
+
+const model = (id) => ({
+  id,
+  name: id,
+  pricing: { prompt: '0', completion: '0' },
+  context_length: 128_000,
+  supported_parameters: ['tools', 'max_tokens'],
+  architecture: { input_modalities: ['text'] },
+});
+
+const sse = (res, payload) => res.write(`data: ${JSON.stringify(payload)}\n\n`);
+
+function readBody(req) {
+  return new Promise((resolve) => {
+    const chunks = [];
+    req.on('data', (chunk) => chunks.push(chunk));
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+  });
+}
+
+/** A provider where every id says how it misbehaves. */
+async function startMock(ids) {
+  const held = new Set();
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    if (url.pathname === '/api/v1/models') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ data: ids.map(model), total_count: ids.length }));
+      return;
+    }
+    if (url.pathname === '/api/v1/key') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ data: { label: 'timeout test', usage: 0, is_free_tier: true } }));
+      return;
+    }
+    if (url.pathname === '/api/v1/chat/completions') {
+      const body = JSON.parse((await readBody(req)) || '{}');
+      const id = String(body.model ?? '');
+      const asked = Array.isArray(body.messages)
+        ? [...body.messages].reverse().find((message) => message.role === 'user')?.content
+        : undefined;
+      if (id.startsWith('fail/')) {
+        res.writeHead(500, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'upstream exploded' } }));
+        return;
+      }
+      if (id === 'good/answer' || asked === 'please answer') {
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        sse(res, { id: 'x', model: id, choices: [{ delta: { content: 'hello from good' } }] });
+        sse(res, {
+          id: 'x',
+          model: id,
+          choices: [{ delta: {}, finish_reason: 'stop' }],
+          usage: { prompt_tokens: 1, completion_tokens: 3, cost: 0 },
+        });
+        res.write('data: [DONE]\n\n');
+        res.end();
+        return;
+      }
+      if (id === 'stall/headers') {
+        // Headers first, then nothing: the provider is alive but has stopped
+        // talking, which is the case the idle limit exists for.
+        res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
+        res.flushHeaders?.();
+      }
+      // stall/*: accept the request and answer nothing at all.
+      held.add(res);
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return {
+    base: `http://127.0.0.1:${server.address().port}/api/v1`,
+    close: () => {
+      for (const res of held) res.destroy();
+      server.close();
+    },
+  };
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function startApp(upstream, env = {}) {
+  const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'freeway-timeout-'));
+  const port = 3600 + Math.floor(Math.random() * 300);
+  const base = `http://127.0.0.1:${port}`;
+  const child = spawn(process.execPath, [APP], {
+    env: {
+      ...process.env,
+      ...env,
+      PORT: String(port),
+      OPENROUTER_BASE_URL: upstream,
+      OPENROUTER_API_KEY: KEY,
+      OPENROUTER_CONFIG: path.join(configDir, 'config.json'),
+      NO_OPEN: '1',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let logs = '';
+  child.stdout.on('data', (chunk) => (logs += chunk));
+  child.stderr.on('data', (chunk) => (logs += chunk));
+
+  let html = null;
+  for (let attempt = 0; attempt < 150 && html === null; attempt += 1) {
+    try {
+      const response = await fetch(`${base}/`);
+      if (response.ok) html = await response.text();
+    } catch {
+      await sleep(100);
+    }
+  }
+  if (html === null) throw new Error(`app did not start:\n${logs}`);
+  const token = /const APP_TOKEN = "([a-f0-9]{32})"/.exec(html)?.[1];
+  assert.ok(token, 'app token missing from the page');
+  return { base, token, stop: () => child.kill('SIGKILL'), logs: () => logs };
+}
+
+async function turn(app, modelId, content = 'hello') {
+  const started = Date.now();
+  const response = await fetch(`${app.base}/api/chat`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-app-token': app.token },
+    body: JSON.stringify({ messages: [{ role: 'user', content }], model: modelId }),
+  });
+  assert.equal(response.status, 200, 'chat endpoint refused the turn');
+  const events = [];
+  let text = '';
+  let buffer = '';
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let boundary = buffer.indexOf('\n\n');
+    while (boundary >= 0) {
+      const block = buffer.slice(0, boundary);
+      buffer = buffer.slice(boundary + 2);
+      for (const line of block.split('\n')) {
+        if (!line.startsWith('data: ')) continue;
+        try {
+          const event = JSON.parse(line.slice(6));
+          events.push(event);
+          if (event.type === 'delta') text += event.text ?? '';
+        } catch {
+          /* a heartbeat or a split JSON frame */
+        }
+      }
+      boundary = buffer.indexOf('\n\n');
+    }
+  }
+  return { ms: Date.now() - started, events, text };
+}
+
+const errorOf = (result) => result.events.find((event) => event.type === 'error') ?? null;
+
+const results = [];
+async function check(name, fn) {
+  try {
+    await fn();
+    results.push({ name, ok: true });
+    console.log('  PASS  ' + name);
+  } catch (error) {
+    results.push({ name, ok: false, error });
+    console.log('  FAIL  ' + name);
+    console.log('        ' + String(error.message).split('\n').join('\n        '));
+  }
+}
+
+async function main() {
+  // 1. The real defaults: a provider that never sends headers is given up on
+  //    at the first-byte limit, not after the 120-second budget.
+  await check('a silent provider fails at the 20-second first-byte limit', async () => {
+    const mock = await startMock(['stall/never']);
+    const app = await startApp(mock.base);
+    try {
+      const result = await turn(app, 'stall/never');
+      const error = errorOf(result);
+      assert.ok(error, 'the turn ended without an error event');
+      assert.match(error.message, /did not answer within 20 seconds/);
+      assert.ok(
+        result.ms >= 17_000 && result.ms <= 27_000,
+        `the abort fired at ${result.ms}ms, expected about 20000ms`,
+      );
+    } finally {
+      app.stop();
+      mock.close();
+    }
+  });
+
+  // 2. Three silent models must not mean three waits: the first stall ends the
+  //    chain, because the next model sits behind the same endpoint.
+  await check('a silent provider does not walk the fallback chain', async () => {
+    const mock = await startMock(['stall/a', 'stall/b', 'stall/c']);
+    const app = await startApp(mock.base, { FIRST_BYTE_MS: '300', STREAM_IDLE_MS: '300', TURN_BUDGET_MS: '5000' });
+    try {
+      const result = await turn(app, 'stall/a');
+      const error = errorOf(result);
+      assert.ok(error, 'the turn ended without an error event');
+      assert.match(error.message, /did not answer within 0\.3 seconds/);
+      assert.ok(
+        result.ms >= 150 && result.ms <= 1200,
+        `the turn took ${result.ms}ms; three first-byte waits would be about 900ms`,
+      );
+      const retries = result.events.filter((event) => event.type === 'retry');
+      assert.equal(retries.length, 0, 'the chain was walked after a stall');
+    } finally {
+      app.stop();
+      mock.close();
+    }
+  });
+
+  // 3. Headers arrive and the answer never starts: the idle limit cuts it.
+  await check('a stream that goes quiet is cut by the idle limit', async () => {
+    const mock = await startMock(['stall/headers', 'stall/never']);
+    const app = await startApp(mock.base, { FIRST_BYTE_MS: '1000', STREAM_IDLE_MS: '300', TURN_BUDGET_MS: '5000' });
+    try {
+      const result = await turn(app, 'stall/headers');
+      const error = errorOf(result);
+      assert.ok(error, 'the turn ended without an error event');
+      assert.match(error.message, /stopped sending data for 0\.3 seconds/);
+      assert.ok(result.ms >= 200 && result.ms <= 1200, `the abort fired at ${result.ms}ms, expected about 300ms`);
+    } finally {
+      app.stop();
+      mock.close();
+    }
+  });
+
+  // 4. A chain of models that fail fast: the sleeps between attempts are the
+  //    only thing that costs time, and the round budget ends that loop.
+  await check('a chain of failing models stops at the round budget', async () => {
+    const mock = await startMock(['fail/1', 'fail/2', 'fail/3', 'fail/4', 'fail/5', 'fail/6']);
+    const app = await startApp(mock.base, { FIRST_BYTE_MS: '1000', STREAM_IDLE_MS: '1000', TURN_BUDGET_MS: '600' });
+    try {
+      const result = await turn(app, 'fail/1');
+      const error = errorOf(result);
+      assert.ok(error, 'the turn ended without an error event');
+      assert.match(error.message, /0\.6-second limit/);
+      assert.ok(
+        result.ms >= 500 && result.ms <= 3000,
+        `the turn took ${result.ms}ms; the budget is 600ms`,
+      );
+    } finally {
+      app.stop();
+      mock.close();
+    }
+  });
+
+  // 5. The same app still answers after all that: the guards clean up.
+  await check('the app still answers after a stalled turn', async () => {
+    // One model only, so the stalled turn has nowhere to fall back to.
+    const mock = await startMock(['one/model']);
+    const app = await startApp(mock.base, { FIRST_BYTE_MS: '300', STREAM_IDLE_MS: '300', TURN_BUDGET_MS: '5000' });
+    try {
+      const stalled = await turn(app, 'one/model');
+      assert.ok(errorOf(stalled), 'the first turn should have failed');
+      const good = await turn(app, 'one/model', 'please answer');
+      assert.equal(good.text, 'hello from good');
+      assert.ok(good.events.some((event) => event.type === 'done'), 'the good turn never finished');
+    } finally {
+      app.stop();
+      mock.close();
+    }
+  });
+
+  const failed = results.filter((result) => !result.ok);
+  console.log('');
+  console.log(`${results.length - failed.length}/${results.length} checks passed`);
+  if (failed.length > 0) process.exitCode = 1;
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

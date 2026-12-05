@@ -239,7 +239,7 @@ const ALLOWED_HOSTS = new Set(
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 const BASE_URL = (process.env.OPENROUTER_BASE_URL || 'https://openrouter.ai/api/v1').replace(/\/+$/, '');
 const APP_TOKEN = randomBytes(16).toString('hex');
-const VERSION = '2.38.32';
+const VERSION = '2.38.33';
 const MAX_BODY_BYTES = 8_000_000;
 // Chat bodies end up at OpenRouter, so they get a much tighter ceiling than a
 // local backup import.
@@ -258,7 +258,20 @@ const MAX_BUILD_MS = 15 * 60 * 1000;
 // A screenshot is an escalation after the text check, not a per-edit ritual.
 const MAX_SCREENSHOTS = 2;
 const CATALOG_TTL_MS = 60 * 60 * 1000;
-const UPSTREAM_TIMEOUT_MS = 120_000;
+// One turn gets one time budget, however many models the fallback chain
+// tries: a silent provider used to cost the user its own 120 seconds on every
+// hop. A model that has not produced response headers within FIRST_BYTE_MS is
+// treated as dead and the chain moves on; one that goes quiet for
+// STREAM_IDLE_MS mid-answer is cut off instead of waited out. The plain env
+// overrides exist so the timeout test can prove both aborts in about a second
+// rather than two minutes.
+const envMs = (name, fallback) => {
+  const value = Number(process.env[name]);
+  return Number.isFinite(value) && value > 0 ? Math.floor(value) : fallback;
+};
+const TURN_BUDGET_MS = envMs('TURN_BUDGET_MS', 120_000);
+const FIRST_BYTE_MS = envMs('FIRST_BYTE_MS', 20_000);
+const STREAM_IDLE_MS = envMs('STREAM_IDLE_MS', 30_000);
 
 const configuredMaxTokens = Number(process.env.MAX_OUTPUT_TOKENS);
 const DEFAULT_MAX_TOKENS =
@@ -1325,16 +1338,77 @@ function collectToolCalls(delta, state) {
   }
 }
 
-// AbortSignal.timeout reports an engine string. A provider that stalls before
-// its headers and one that stalls mid-stream must read the same way, so both
-// failure paths share this mapping.
-function providerFailureMessage(error) {
-  return error?.name === 'TimeoutError'
-    ? `The provider did not answer within ${Math.round(UPSTREAM_TIMEOUT_MS / 1000)} seconds.`
-    : String(error?.message ?? error);
+// Seconds as the page would write them: 120_000 -> "120", 300 -> "0.3".
+const secs = (ms) => String(Math.round(ms / 100) / 10);
+
+// Why an attempt was cut off, kept as a value rather than an engine string so
+// the page can be told which of the three waits actually ran out.
+class UpstreamStall extends Error {
+  constructor(kind, ms) {
+    super(`upstream ${kind} timeout`);
+    this.name = 'UpstreamStall';
+    this.kind = kind;
+    this.ms = ms;
+  }
 }
 
-async function forwardStream(upstream, res, state) {
+const stallOf = (error) =>
+  error instanceof UpstreamStall
+    ? error
+    : error?.cause instanceof UpstreamStall
+      ? error.cause
+      : null;
+
+// One guard per attempt. It owns that attempt's abort controller, so a stall
+// can cut the fetch (and its body read) without touching the turn's own cancel
+// signal: `waiting` times the response headers, `arm` is re-armed on every
+// chunk, and the budget timer ends the chain once the turn's time is gone.
+function stallGuard(outer, budgetMs) {
+  const controller = new AbortController();
+  const relay = () => controller.abort(outer.reason ?? new Error('aborted'));
+  if (outer.aborted) relay();
+  else outer.addEventListener('abort', relay, { once: true });
+  let stallTimer = null;
+  const budgetTimer = setTimeout(
+    () => controller.abort(new UpstreamStall('budget', TURN_BUDGET_MS)),
+    Math.max(1, budgetMs),
+  );
+  const watch = (kind, ms) => {
+    clearTimeout(stallTimer);
+    stallTimer = setTimeout(() => controller.abort(new UpstreamStall(kind, ms)), Math.max(1, ms));
+  };
+  return {
+    signal: controller.signal,
+    waiting: () => watch('first-byte', Math.min(FIRST_BYTE_MS, Math.max(1, budgetMs))),
+    arm: () => watch('idle', STREAM_IDLE_MS),
+    // The first chunk proves the provider is answering, so the budget stops
+    // guarding this round from then on.
+    chunk: () => {
+      clearTimeout(budgetTimer);
+      watch('idle', STREAM_IDLE_MS);
+    },
+    close: () => {
+      clearTimeout(stallTimer);
+      clearTimeout(budgetTimer);
+      outer.removeEventListener('abort', relay);
+    },
+  };
+}
+
+// A provider that stalls before its headers, one that stalls mid-stream and a
+// turn that has spent its budget must each read as what happened rather than
+// as one generic network error.
+function providerFailureMessage(error) {
+  const stall = stallOf(error);
+  if (stall?.kind === 'idle') return `The provider stopped sending data for ${secs(STREAM_IDLE_MS)} seconds.`;
+  if (stall?.kind === 'budget') return `The models used this turn's ${secs(TURN_BUDGET_MS)}-second limit before one answered.`;
+  if (stall || error?.name === 'TimeoutError') {
+    return `The provider did not answer within ${secs(FIRST_BYTE_MS)} seconds.`;
+  }
+  return String(error?.message ?? error);
+}
+
+async function forwardStream(upstream, res, state, onProgress) {
   const decoder = new TextDecoder();
   const reader = upstream.body.getReader();
   let buffer = '';
@@ -1342,6 +1416,8 @@ async function forwardStream(upstream, res, state) {
   while (true) {
     const { value, done } = await reader.read();
     if (done) break;
+    // Every chunk is proof the provider is still talking.
+    onProgress?.();
     buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
 
     let boundary = buffer.indexOf('\n\n');
@@ -1696,12 +1772,12 @@ async function handleChat(req, res) {
       : null,
   });
 
-  const post = (target, payload) =>
+  const post = (target, payload, signal) =>
     fetch(chatUrl(target.provider, process.env, config), {
       method: 'POST',
       headers: headersFor(target.provider, target.key),
       body: JSON.stringify(payload),
-      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(UPSTREAM_TIMEOUT_MS)]),
+      signal,
     });
 
   // A retry event only covers another model inside the selected provider.
@@ -1751,6 +1827,12 @@ async function handleChat(req, res) {
       sendBuildProgress('limit');
       break;
     }
+    // One budget per answered round: every fallback model of this round
+    // shares it, and a round that starts after tools ran gets a fresh one.
+    // The budget stops counting once text is streaming, because a long
+    // answer is not a dead provider.
+    const roundStartedAt = Date.now();
+    const budgetLeftMs = () => TURN_BUDGET_MS - (Date.now() - roundStartedAt);
     let roundText = '';
     let roundModel = null;
     let roundUsage = null;
@@ -1788,17 +1870,31 @@ async function handleChat(req, res) {
       if (typeof settings.temperature === 'number') payload.temperature = settings.temperature;
 
       const attemptStarted = Date.now();
+      const budgetLeft = budgetLeftMs();
+      if (budgetLeft <= 0) {
+        // The chain has spent the turn's time; another hop would only add a
+        // wait the user has already paid for.
+        failed = {
+          retry: false,
+          reason: 'network',
+          message: providerFailureMessage(new UpstreamStall('budget', TURN_BUDGET_MS)),
+        };
+        break;
+      }
       let upstream;
       let rejectedBody = null;
+      const guard = stallGuard(controller.signal, budgetLeft);
+      guard.waiting();
       try {
-        upstream = await post(step, payload);
+        upstream = await post(step, payload, guard.signal);
+        guard.arm();
         // A model can advertise tool support and still reject the parameter.
         // Retry the same model once without tools instead of failing the turn.
         if (upstream.status === 400 && Array.isArray(payload.tools)) {
           await upstream.text().catch(() => '');
           const plain = { ...payload, messages: conversation };
           delete plain.tools;
-          upstream = await post(step, plain);
+          upstream = await post(step, plain, guard.signal);
           tools = [];
         }
         // If an API revision ever objects to the fallback array, drop it and
@@ -1809,15 +1905,19 @@ async function handleChat(req, res) {
           if (/models/i.test(complaint)) {
             const plain = { ...payload };
             delete plain.models;
-            upstream = await post(step, plain);
+            upstream = await post(step, plain, guard.signal);
           } else {
             rejectedBody = complaint;
           }
         }
       } catch (error) {
+        guard.close();
         if (controller.signal.aborted) break;
+        const stall = stallOf(error);
         failed = {
-          retry: true,
+          // A stall is the endpoint, not the model: another model behind the
+          // same provider would wait out the same silence.
+          retry: !stall,
           reason: 'network',
           message: providerFailureMessage(error),
         };
@@ -1828,6 +1928,7 @@ async function handleChat(req, res) {
           ms: Date.now() - attemptStarted,
           attempt: attempt + 1,
         });
+        if (stall) break;
         if (next) {
           announceStep(next, step, failed, null);
           await sleep(350 * (attempt + 1));
@@ -1838,13 +1939,16 @@ async function handleChat(req, res) {
       if (upstream.ok) {
         const local = { text: '', model: null, usage: null, error: null, toolCalls: [] };
         let streamFailed = false;
+        guard.arm();
         try {
-          await forwardStream(upstream, res, local);
+          await forwardStream(upstream, res, local, guard.chunk);
         } catch (error) {
           if (!controller.signal.aborted) {
             failed = { retry: false, reason: 'stream', message: providerFailureMessage(error) };
             streamFailed = true;
           }
+        } finally {
+          guard.close();
         }
         statusLog.record({
           model: local.model ?? step.model,
@@ -1901,6 +2005,8 @@ async function handleChat(req, res) {
         streamedError = local.error;
         break;
       }
+      // A refused response is not read here, so its guard is done too.
+      guard.close();
 
       const raw = rejectedBody ?? (await upstream.text().catch(() => ''));
       let parsed = {};
