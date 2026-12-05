@@ -461,6 +461,72 @@ async function runRetryStops(browser, edition) {
   return requests;
 }
 
+// A provider whose reset date is weeks away is not a wait worth holding: the
+// composer must stay open, the wait must be reported (in days, not four figures
+// of minutes) and the next message must go out at once. The cloud page has the
+// same rule checked in test/ui-cloud-fallback-note.mjs; this drives the desktop
+// page through the real app, which is where the static page assertions stop.
+const LONG_WAIT_MS = 2_297_500_000; // 26 days and 14 hours
+
+async function runLongWait(browser, edition) {
+  const sendSelector = edition === 'desktop' ? '#sendBtn' : '#send';
+  const statusSelector = edition === 'desktop' ? '#status' : '#gateChip';
+  await evaluate(
+    browser.cdp,
+    `window.__cooldownHarness.retryAfterMs = ${LONG_WAIT_MS}; true`,
+  );
+  await setScenario(browser, 'retry-error');
+  await send(browser, edition, 'The provider wants weeks.');
+  await waitForPage(
+    browser.cdp,
+    `window.__cooldownHarness.calls.length === 1 &&
+     document.querySelector('#thread').innerText.includes('Mock rate limit') &&
+     !document.querySelector(${JSON.stringify(sendSelector)}).disabled`,
+    8000,
+  );
+  // Nothing may reschedule the turn behind a wait of that length.
+  await sleep(1500);
+  assert.equal(
+    (await calls(browser)).length,
+    1,
+    'a long provider wait still triggered an automatic resend',
+  );
+
+  const gate = await evaluate(
+    browser.cdp,
+    `(() => {
+      const chip = document.querySelector('#nextSend');
+      const status = document.querySelector(${JSON.stringify(statusSelector)});
+      return {
+        chipHidden: !chip || chip.hidden,
+        chipText: chip ? chip.textContent : '',
+        statusText: status ? status.textContent : '',
+        disabled: document.querySelector(${JSON.stringify(sendSelector)}).disabled,
+        queued: document.querySelectorAll('#sendQueue .queue-item, #thread .msg.queued').length,
+        cooling: document.querySelectorAll('.cooling').length,
+      };
+    })()`,
+  );
+  assert.equal(gate.chipHidden, true, 'the composer held the next message behind a wait of weeks');
+  assert.equal(gate.disabled, false, 'Send stayed disabled for a wait of weeks');
+  assert.match(gate.statusText, /26d 14h/, 'the reported wait does not read in days: ' + gate.statusText);
+  assert.match(gate.statusText, /not queued/i, 'the page did not say the message is not queued');
+  assert.doesNotMatch(gate.statusText, /\d{4,}m\b/, 'a wait of weeks printed as four figures of minutes');
+  assert.equal(gate.queued, 0, 'a message was queued behind a wait of weeks');
+  assert.equal(gate.cooling, 0, 'a limited turn was left cooling');
+
+  // The point of not holding: the message the user types now really does go now.
+  const typedAt = Date.now();
+  await send(browser, edition, 'This one goes now.');
+  await waitForPage(browser.cdp, 'window.__cooldownHarness.calls.length === 2', 3000);
+  const requests = await calls(browser);
+  assert.ok(
+    requests[1].at - typedAt < 1500,
+    `the next message waited ${requests[1].at - typedAt}ms behind a wait of weeks`,
+  );
+  return requests.length;
+}
+
 // A message typed while the gate is closed must wait for the timer and then go
 // out by itself; Enter must not reach the provider early.
 async function runQueuedSend(browser) {
@@ -822,6 +888,11 @@ async function main() {
     await check('desktop: a repeated 429 stops after one automatic resend', async () => {
       await openPage(browserInfo, `http://127.0.0.1:${started.port}/`, 'desktop');
       await runRetryStops(browserInfo, 'desktop');
+    });
+
+    await check('desktop: a provider wait of weeks is reported, not held', async () => {
+      await openPage(browserInfo, `http://127.0.0.1:${started.port}/`, 'desktop');
+      await runLongWait(browserInfo, 'desktop');
     });
 
     await check('desktop: held messages empty the composer and keep their image', async () => {
