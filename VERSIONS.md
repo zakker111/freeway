@@ -313,6 +313,12 @@ against the real defaults; the rest shrink the limits through `FIRST_BYTE_MS`,
 `STREAM_IDLE_MS` and `TURN_BUDGET_MS` so the suite takes about 22 seconds
 instead of two minutes.
 
+The body of a refused response was read after that attempt's timers had already
+been cleared, so a provider that sent 500 headers and then stalled the body hung
+the turn with no timeout at all. That read now happens under the same idle limit
+as the stream, and the timeout suite covers it with a mock that sends 500
+headers, half a body and then nothing.
+
 ## 2.38.32 — 2026-12-04
 
 A checkout could push somewhere other than the repository it names. The child

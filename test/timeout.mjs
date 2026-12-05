@@ -4,11 +4,12 @@
 //   1. no answer at all      -> the first-byte limit fires (real 20s default)
 //   2. three silent models   -> the chain stops at the first one
 //   3. headers, then silence -> the idle limit cuts the stream
-//   4. text, then silence    -> reported as a cut-off, not a finished answer
-//   5. a chain of fast errors -> the round budget ends it, once
-//   6. the app still answers afterwards
+//   4. 500 headers, then a body that never finishes -> that read is bounded too
+//   5. text, then silence    -> reported as a cut-off, not a finished answer
+//   6. a chain of fast errors -> the round budget ends it, once
+//   7. the app still answers afterwards
 //
-// Cases 2 to 6 shrink the waits through the env overrides so they run in about
+// Cases 2 to 7 shrink the waits through the env overrides so they run in about
 // three seconds; case 1 keeps the real defaults and takes ~20s. Run it directly
 // or through `npm run test:timeouts`.
 
@@ -65,6 +66,14 @@ async function startMock(ids) {
       const asked = Array.isArray(body.messages)
         ? [...body.messages].reverse().find((message) => message.role === 'user')?.content
         : undefined;
+      if (id === 'fail/body-stall') {
+        // Headers and the start of a body, then silence: the error path reads
+        // that body, so the read needs the same bound as the stream.
+        res.writeHead(500, { 'content-type': 'application/json' });
+        res.write('{"error":');
+        held.add(res);
+        return;
+      }
       if (id.startsWith('fail/')) {
         res.writeHead(500, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ error: { message: 'upstream exploded' } }));
@@ -263,7 +272,24 @@ async function main() {
     }
   });
 
-  // 4. Text arrived, then the stream died. The fragment must not be passed off
+  // 4. A 500 whose body never finishes: the error body is read under the same
+  //    idle limit, so a stalled read fails instead of hanging the turn.
+  await check('a stalled error body is cut by the idle limit', async () => {
+    const mock = await startMock(['fail/body-stall']);
+    const app = await startApp(mock.base, { FIRST_BYTE_MS: '1000', STREAM_IDLE_MS: '300', TURN_BUDGET_MS: '5000' });
+    try {
+      const result = await turn(app, 'fail/body-stall');
+      const error = errorOf(result);
+      assert.ok(error, 'the turn ended without an error event');
+      assert.match(error.message, /stopped sending data for 0\.3 seconds/);
+      assert.ok(result.ms >= 200 && result.ms <= 1500, `the abort fired at ${result.ms}ms, expected about 300ms`);
+    } finally {
+      app.stop();
+      mock.close();
+    }
+  });
+
+  // 5. Text arrived, then the stream died. The fragment must not be passed off
   //    as a finished answer: the turn reports a cut-off and the page keeps the
   //    text it already has.
   await check('a stream that dies mid-answer is reported as cut off', async () => {
@@ -289,7 +315,7 @@ async function main() {
     }
   });
 
-  // 5. A chain of models that fail fast: the sleeps between attempts are the
+  // 6. A chain of models that fail fast: the sleeps between attempts are the
   //    only thing that costs time, and the round budget ends that loop.
   await check('a chain of failing models stops at the round budget', async () => {
     const mock = await startMock(['fail/1', 'fail/2', 'fail/3', 'fail/4', 'fail/5', 'fail/6']);
@@ -309,7 +335,7 @@ async function main() {
     }
   });
 
-  // 6. The same app still answers after all that: the guards clean up.
+  // 7. The same app still answers after all that: the guards clean up.
   await check('the app still answers after a stalled turn', async () => {
     // One model only, so the stalled turn has nowhere to fall back to.
     const mock = await startMock(['one/model']);

@@ -1919,6 +1919,18 @@ async function handleChat(req, res) {
             rejectedBody = complaint;
           }
         }
+        // A refused response still has a body worth reading, and that read can
+        // stall too: a provider may send 500 headers and then stop mid-body.
+        // The guard is still armed, so this read is bounded the way the stream
+        // read is; a stall here reaches the catch below and ends the chain,
+        // while any other read error still leaves the status to classify.
+        if (!upstream.ok && rejectedBody === null) {
+          guard.arm();
+          rejectedBody = await upstream.text().catch((error) => {
+            if (stallOf(error) || controller.signal.aborted) throw error;
+            return '';
+          });
+        }
       } catch (error) {
         guard.close();
         if (controller.signal.aborted) break;
@@ -2018,10 +2030,11 @@ async function handleChat(req, res) {
         streamedError = local.error;
         break;
       }
-      // A refused response is not read here, so its guard is done too.
+      // The body was read in the try above, under the guard, so this attempt's
+      // timers are done.
       guard.close();
 
-      const raw = rejectedBody ?? (await upstream.text().catch(() => ''));
+      const raw = rejectedBody ?? '';
       let parsed = {};
       try {
         parsed = JSON.parse(raw);
