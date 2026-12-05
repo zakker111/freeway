@@ -5,7 +5,7 @@ change. The running app reports its version in the header badge and at `GET /api
 
 | Version | Date | Summary |
 |---|---|---|
-| 2.38.33 | 2026-12-05 | A silent provider is given up on after 20 seconds instead of 120 without walking the fallback chain, a stream that goes quiet is cut after 30, one budget covers a round's attempts, a timeout test proves all three aborts, and a stream that dies mid-answer says so instead of passing for a finished answer; the cloud Worker and page get the same three waits and the same cut-off notice, the status log counts which wait fired so the limits can be tuned, and a cut-off answer keeps its notice after a reload |
+| 2.38.33 | 2026-12-05 | A silent provider is given up on after 20 seconds instead of 120 without walking the fallback chain, a stream that goes quiet is cut after 30, one budget covers a round's attempts, a timeout test proves all three aborts, and a stream that dies mid-answer says so instead of passing for a finished answer; the cloud Worker and page get the same three waits and the same cut-off notice, the status log counts which wait fired so the limits can be tuned, a cut-off answer keeps its notice after a reload, and the cloud Worker reports the same per-attempt waits and running totals on `/api/status` |
 | 2.38.32 | 2026-12-04 | A rewritten git origin is refused, stale fallback notices clear when a chat changes, a torn config recovers from its backup, the cloud budget counts every deployment key and refuses an unconfirmed insert, provider cooldowns are honored exactly, and a release with no notes fails |
 | 2.38.31 | 2026-11-19 | A Node test drives topic detection and the picker against a stub document with injected dice and clock, and the picker rolls the contextual pool once per message instead of twice |
 | 2.38.30 | 2026-11-19 | A browser stage puts a 6k-character assistant reply over a debugging draft, so a tip that describes the draft cannot come from the reply |
@@ -340,6 +340,16 @@ those counts next to the limits they are measured against (`limits.timeouts`).
 The Status tab adds the same line once anything has timed out, and the timeout
 suite asserts the counts after each kind of failure, so a tuning pass starts
 from what providers actually did.
+
+The cloud edition had no such record, so a hosted deployment could only be
+judged by how it felt. The Worker now keeps the same session log in memory —
+one row per model attempt naming the wait that ended it, plus cumulative counts
+that outlive the 60-row buffer — and `GET /api/status` reports them next to
+`limits.timeouts`, so a count always names the limit it is measured against.
+The log belongs to the isolate, so a cold start begins clean. `cloud/test.mjs`
+drives a silent provider, a stream that goes quiet, a cut-off and a stream that
+outlives the budget through the real fetch handler, then asserts the running
+totals, the per-attempt rows and a finished turn that records `ok` with no wait.
 
 The post-tool nudge — the follow-up request that asks for words after a model
 only called tools — was the one request with no signal at all, so a provider

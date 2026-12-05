@@ -760,7 +760,7 @@ OPENROUTER_API_KEY=sk-or-… node dev.mjs   # pretend the deployment has a key
 ```
 
 Routes: `GET /`, `GET /healthz`, `GET /api/config`, `GET /api/models?provider=…`,
-`GET /api/quota`, `GET /api/budget`, and `POST /api/chat`. The GitHub rail is
+`GET /api/quota`, `GET /api/budget`, `GET /api/status`, and `POST /api/chat`. The GitHub rail is
 browser-to-GitHub and has no Worker route.
 
 `POST /api/chat` streams Server-Sent Events: `{"delta":"…"}` frames as tokens arrive, then one

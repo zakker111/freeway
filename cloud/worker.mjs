@@ -17,6 +17,7 @@
 //   GET    /api/models?provider=…    free models only, already priced and sorted
 //   GET    /api/quota                OpenRouter free-request allowance
 //   GET    /api/budget               this visitor's shared-key turns left today
+//   GET    /api/status               per-attempt timeouts and their running total
 //   POST   /api/chat                 { model, messages } -> SSE or JSON
 //
 // The key comes from env.OPENROUTER_API_KEY when the deployment has it, and
@@ -58,6 +59,73 @@ const TURN_BUDGET_MS = 120_000;
 
 // Exported so a test can assert the defaults without waiting 20 seconds for one.
 export const TIMEOUTS = { firstByteMs: FIRST_BYTE_MS, idleMs: STREAM_IDLE_MS, budgetMs: TURN_BUDGET_MS };
+
+// Session telemetry, the same shape the desktop keeps in lib/status.mjs: which
+// wait ended each model attempt, and a running total per wait since this
+// isolate started. In memory only, so a cold start begins clean and no usage
+// history outlives the isolate.
+const STATUS_MAX_ENTRIES = 60;
+const STATUS_STARTED_AT = Date.now();
+const STATUS_KINDS = new Set(['ok', 'rate-limit', 'upstream', 'request', 'network', 'stream', 'credit']);
+const TIMEOUT_KEYS = { 'first-byte': 'firstByte', idle: 'idle', budget: 'budget', 'cut-off': 'cutOff' };
+const statusAttempts = [];
+const statusTimeouts = { firstByte: 0, idle: 0, budget: 0, cutOff: 0 };
+
+// An upstream refusal, named the way the desktop names it.
+function attemptStatus(status) {
+  if (status === 429) return 'rate-limit';
+  if (status === 401 || status === 402 || status === 403) return 'credit';
+  if (status >= 500) return 'upstream';
+  return 'request';
+}
+
+// One row per model attempt. `timeout` stays null unless a limit ended the
+// attempt, so the route can say which wait fired instead of leaving it to be
+// inferred from the latency.
+function recordAttempt({ model, provider = null, attempt = 1, status = 'request', ms = null, timeout = null }) {
+  const wait = Object.prototype.hasOwnProperty.call(TIMEOUT_KEYS, timeout) ? timeout : null;
+  const entry = {
+    at: new Date().toISOString(),
+    model: typeof model === 'string' && model.trim() ? model.trim().slice(0, 120) : null,
+    provider: typeof provider === 'string' && provider.trim() ? provider.trim().slice(0, 60) : null,
+    attempt: Number.isInteger(attempt) && attempt > 0 ? attempt : 1,
+    status: STATUS_KINDS.has(status) ? status : 'request',
+    ms: Number.isFinite(ms) ? Math.max(0, Math.round(ms)) : null,
+    timeout: wait,
+  };
+  if (wait) statusTimeouts[TIMEOUT_KEYS[wait]] += 1;
+  statusAttempts.push(entry);
+  // The buffer is bounded; the totals above are not.
+  if (statusAttempts.length > STATUS_MAX_ENTRIES) {
+    statusAttempts.splice(0, statusAttempts.length - STATUS_MAX_ENTRIES);
+  }
+  return entry;
+}
+
+function statusSummary() {
+  const total = statusAttempts.length;
+  const ok = statusAttempts.filter((entry) => entry.status === 'ok').length;
+  const timed = statusAttempts.filter((entry) => Number.isFinite(entry.ms));
+  return {
+    since: new Date(STATUS_STARTED_AT).toISOString(),
+    requests: total,
+    ok,
+    failed: total - ok,
+    // null rather than 0 when nothing has happened: "no data" is not "0%".
+    successRate: total ? Math.round((ok / total) * 100) : null,
+    avgMs: timed.length ? Math.round(timed.reduce((sum, entry) => sum + entry.ms, 0) / timed.length) : null,
+    slowestMs: timed.length ? Math.max(...timed.map((entry) => entry.ms)) : null,
+    // Cumulative for this isolate, outliving the bounded rows above: these are
+    // the numbers a limit is tuned against.
+    timeouts: {
+      firstByte: statusTimeouts.firstByte,
+      idle: statusTimeouts.idle,
+      budget: statusTimeouts.budget,
+      cutOff: statusTimeouts.cutOff,
+      total: statusTimeouts.firstByte + statusTimeouts.idle + statusTimeouts.budget + statusTimeouts.cutOff,
+    },
+  };
+}
 
 const BASE_HEADERS = {
   'x-content-type-options': 'nosniff',
@@ -628,7 +696,7 @@ function cutOffMessage(limits, kind) {
  * first byte cannot change the status any more, so they travel as an `error`
  * frame the page can render in place.
  */
-function streamAnswer(upstream, { model, started, source, provider, retriedFrom, fallbackRetryAfterMs, memory, limits, guard }) {
+function streamAnswer(upstream, { model, started, source, provider, retriedFrom, fallbackRetryAfterMs, memory, limits, guard, attempt, attemptStarted }) {
   let modelSeen = model;
   let usage = null;
   // Whether any text actually reached the page. A stream that dies after text
@@ -669,6 +737,13 @@ function streamAnswer(upstream, { model, started, source, provider, retriedFrom,
               if (event?.usage) usage = event.usage;
             }
           }
+          recordAttempt({
+            model: modelSeen,
+            provider,
+            attempt,
+            status: 'ok',
+            ms: Date.now() - attemptStarted,
+          });
           controller.enqueue(
             sseFrame({
               done: true,
@@ -683,6 +758,16 @@ function streamAnswer(upstream, { model, started, source, provider, retriedFrom,
           );
         } catch {
           const stall = guard.stall;
+          // Text that already reached the page makes this a cut-off, counted
+          // apart from an empty stream that never answered at all.
+          recordAttempt({
+            model: modelSeen,
+            provider,
+            attempt,
+            status: stall ? (sent ? 'stream' : 'network') : 'network',
+            ms: Date.now() - attemptStarted,
+            timeout: stall ? (sent ? 'cut-off' : stall) : null,
+          });
           const message = stall
             ? sent
               ? cutOffMessage(limits, stall)
@@ -872,15 +957,30 @@ async function handleChat(request, env) {
   // the loop, so it outlives the iteration.
   let answerGuard = null;
   let used = attempts[0];
+  let usedIndex = 1;
+  let usedStarted = Date.now();
   let failure = null;
   let firstFallbackMs = 0;
   for (const [index, attempt] of attempts.entries()) {
     used = attempt;
+    usedIndex = index + 1;
+    const attemptStarted = Date.now();
+    usedStarted = attemptStarted;
     const budgetLeft = limits.budgetMs - (Date.now() - budgetStarted);
     if (budgetLeft <= 0) {
       // The chain has spent this request's time; another hop would only add a
       // wait the visitor has already paid for.
       failure = publicError(504, 'timeout', stallMessage(limits, 'budget'));
+      // The budget ended the turn before this hop could start; still the limit
+      // firing, so it is counted like the waits that fire inside an attempt.
+      recordAttempt({
+        model: attempt.model,
+        provider: attempt.provider.id,
+        attempt: usedIndex,
+        status: 'network',
+        ms: Date.now() - budgetStarted,
+        timeout: 'budget',
+      });
       break;
     }
     const guard = stallGuard(budgetLeft, limits);
@@ -930,6 +1030,14 @@ async function handleChat(request, env) {
     } catch (error) {
       guard.close();
       const stall = guard.stall;
+      recordAttempt({
+        model: attempt.model,
+        provider: attempt.provider.id,
+        attempt: usedIndex,
+        status: 'network',
+        ms: Date.now() - attemptStarted,
+        timeout: stall,
+      });
       failure = stall
         ? publicError(504, 'timeout', stallMessage(limits, stall))
         : publicError(
@@ -956,6 +1064,14 @@ async function handleChat(request, env) {
     const bodyStall = guard.stall;
     guard.close();
     if (bodyStall) {
+      recordAttempt({
+        model: attempt.model,
+        provider: attempt.provider.id,
+        attempt: usedIndex,
+        status: 'network',
+        ms: Date.now() - attemptStarted,
+        timeout: bodyStall,
+      });
       failure = publicError(504, 'timeout', stallMessage(limits, bodyStall));
       upstream = null;
       break;
@@ -991,6 +1107,13 @@ async function handleChat(request, env) {
       model: attempt.model,
       ...(retryAfterMs ? { retryAfterMs } : {}),
     };
+    recordAttempt({
+      model: attempt.model,
+      provider: attempt.provider.id,
+      attempt: usedIndex,
+      status: attemptStatus(upstream.status),
+      ms: Date.now() - attemptStarted,
+    });
     failure = json(errorBody, upstream.status >= 500 ? 502 : upstream.status, retryHeader(retryAfterMs));
     const canRetry = retryableStatus(upstream.status) && index < attempts.length - 1;
     if (canRetry && retryAfterMs) firstFallbackMs = firstFallbackMs || retryAfterMs;
@@ -1015,6 +1138,8 @@ async function handleChat(request, env) {
       memory,
       limits,
       guard: answerGuard,
+      attempt: usedIndex,
+      attemptStarted: usedStarted,
     });
   }
 
@@ -1023,7 +1148,17 @@ async function handleChat(request, env) {
   const text = await upstream.text().catch(() => '');
   const answerStall = answerGuard?.stall;
   answerGuard?.close();
-  if (answerStall) return publicError(504, 'timeout', stallMessage(limits, answerStall));
+  if (answerStall) {
+    recordAttempt({
+      model: used.model,
+      provider: used.provider.id,
+      attempt: usedIndex,
+      status: 'network',
+      ms: Date.now() - usedStarted,
+      timeout: answerStall,
+    });
+    return publicError(504, 'timeout', stallMessage(limits, answerStall));
+  }
   let payload = null;
   try {
     payload = JSON.parse(text);
@@ -1037,6 +1172,13 @@ async function handleChat(request, env) {
   // A model that only calls a tool has no text yet; that is not an empty answer.
   if (!answer.trim() && !toolCalls.length) {
     const reason = choice?.finish_reason ? ` (finish reason: ${choice.finish_reason})` : '';
+    recordAttempt({
+      model: used.model,
+      provider: used.provider.id,
+      attempt: usedIndex,
+      status: 'stream',
+      ms: Date.now() - usedStarted,
+    });
     return publicError(
       502,
       'empty_answer',
@@ -1044,6 +1186,13 @@ async function handleChat(request, env) {
     );
   }
 
+  recordAttempt({
+    model: payload?.model ?? used.model,
+    provider: used.provider.id,
+    attempt: usedIndex,
+    status: 'ok',
+    ms: Date.now() - usedStarted,
+  });
   return json({
     text: answer,
     model: payload?.model ?? used.model,
@@ -1208,6 +1357,23 @@ async function handle(request, env, ctx) {
         } catch {
           return json({ ok: false, reason: 'network' }, 200, { 'cache-control': 'private, no-store' });
         }
+      }
+
+      // Session telemetry, like the desktop's Status tab: which wait fired per
+      // attempt, a running total per wait, and the limits those counts are
+      // measured against. No prompts, no keys, no model output.
+      if (pathname === '/api/status' && request.method === 'GET') {
+        return json(
+          {
+            version: VERSION,
+            edition: 'cloud',
+            summary: statusSummary(),
+            recent: statusAttempts.slice(),
+            limits: { timeouts: limitsFrom(env) },
+          },
+          200,
+          { 'cache-control': 'private, no-store' },
+        );
       }
 
       // What is left of this visitor's shared-key turns today. Never spends one.
