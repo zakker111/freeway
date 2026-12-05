@@ -17,7 +17,6 @@ that run itself; a red or missing run means the published ZIPs have not been che
 | `cloud/worker.mjs` | `VERSION` | `2.24.0-cloud` |
 | `cloud/package.json`, `cloud/package-lock.json` | name / version | `freeway-cloud` @ `2.24.0` |
 | `VERSIONS.md` | table row + section | `2.24.0` |
-| `CURRENT-LINK.txt` | app + zip line | `2.24.0` |
 | ZIP | `dist/Freeway-<version>.zip` | `2.24.0` |
 
 The cloud build carries the app version with a `-cloud` suffix, so app and site can never
@@ -32,10 +31,10 @@ cd freeway
 ```
 
 It rewrites all three version strings, rebuilds `freeway.mjs` (the CLI/SEA bundle),
-runs all five suites (unit, CLI, both simulations, cloud), rebuilds the ZIP and updates
-`CURRENT-LINK.txt`. It fails loudly if a suite fails — never ship on a red run. The cloud
-suite imports `cloud/dist/worker.mjs`, so `release.sh` rebuilds that bundle before the
-cloud test; running it by hand needs `node cloud/build.mjs` first.
+runs all five suites (unit, CLI, both simulations, cloud) and rebuilds the ZIP. It fails
+loudly if a suite fails — never ship on a red run. The cloud suite imports
+`cloud/dist/worker.mjs`, so `release.sh` rebuilds that bundle before the cloud test;
+running it by hand needs `node cloud/build.mjs` first.
 
 Then, from the chat (the Sites tools hold the credentials; the repo has none):
 
@@ -184,7 +183,7 @@ needs a human reading the output.
 ## Live smoke matrix
 
 Unit and cloud suites use mock upstreams. Run this matrix against real endpoints before
-publishing, and record each result in `CURRENT-LINK.txt`. **Skipped is not passed.** A
+publishing and record each result in the table below. **Skipped is not passed.** A
 configured key that is rate-limited is a skip with a reason, not a green result.
 
 | Path | Check | 2026-11-04 result |

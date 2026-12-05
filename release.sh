@@ -101,10 +101,6 @@ zip -r -q "dist/Freeway-$VERSION.zip" "$SRC_NAME" \
      "$SRC_NAME/*.tmp" "$SRC_NAME/.tmp/*" "$SRC_NAME/*.log"
 ls -l "dist/Freeway-$VERSION.zip"
 
-if [ -f CURRENT-LINK.txt ]; then
-  sed -i "s|dist/Freeway-[0-9.]*\.zip|dist/Freeway-$VERSION.zip|g; s|Desktop app [0-9.]*|Desktop app $VERSION|g" CURRENT-LINK.txt
-fi
-
 echo
 echo "Still to do for $VERSION:"
 echo "  1. VERSIONS.md row + section"
