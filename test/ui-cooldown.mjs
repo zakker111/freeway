@@ -468,15 +468,15 @@ async function runRetryStops(browser, edition) {
 // page through the real app, which is where the static page assertions stop.
 const LONG_WAIT_MS = 2_297_500_000; // 26 days and 14 hours
 
-async function runLongWait(browser, edition) {
-  const sendSelector = edition === 'desktop' ? '#sendBtn' : '#send';
-  const statusSelector = edition === 'desktop' ? '#status' : '#gateChip';
+async function runLongWait(browser) {
+  const sendSelector = '#sendBtn';
+  const statusSelector = '#status';
   await evaluate(
     browser.cdp,
     `window.__cooldownHarness.retryAfterMs = ${LONG_WAIT_MS}; true`,
   );
   await setScenario(browser, 'retry-error');
-  await send(browser, edition, 'The provider wants weeks.');
+  await send(browser, 'desktop', 'The provider wants weeks.');
   await waitForPage(
     browser.cdp,
     `window.__cooldownHarness.calls.length === 1 &&
@@ -510,14 +510,19 @@ async function runLongWait(browser, edition) {
   assert.equal(gate.chipHidden, true, 'the composer held the next message behind a wait of weeks');
   assert.equal(gate.disabled, false, 'Send stayed disabled for a wait of weeks');
   assert.match(gate.statusText, /26d 14h/, 'the reported wait does not read in days: ' + gate.statusText);
-  assert.match(gate.statusText, /not queued/i, 'the page did not say the message is not queued');
+  assert.match(gate.statusText, /not held/i, 'the page did not say the message is not held');
+  assert.doesNotMatch(
+    gate.statusText,
+    /next send in/i,
+    'the report reads like a countdown for a wait the page is not enforcing',
+  );
   assert.doesNotMatch(gate.statusText, /\d{4,}m\b/, 'a wait of weeks printed as four figures of minutes');
   assert.equal(gate.queued, 0, 'a message was queued behind a wait of weeks');
   assert.equal(gate.cooling, 0, 'a limited turn was left cooling');
 
   // The point of not holding: the message the user types now really does go now.
   const typedAt = Date.now();
-  await send(browser, edition, 'This one goes now.');
+  await send(browser, 'desktop', 'This one goes now.');
   await waitForPage(browser.cdp, 'window.__cooldownHarness.calls.length === 2', 3000);
   const requests = await calls(browser);
   assert.ok(
@@ -892,7 +897,7 @@ async function main() {
 
     await check('desktop: a provider wait of weeks is reported, not held', async () => {
       await openPage(browserInfo, `http://127.0.0.1:${started.port}/`, 'desktop');
-      await runLongWait(browserInfo, 'desktop');
+      await runLongWait(browserInfo);
     });
 
     await check('desktop: held messages empty the composer and keep their image', async () => {

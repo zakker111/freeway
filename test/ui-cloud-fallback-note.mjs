@@ -433,6 +433,7 @@ async function main() {
             disabled: button.disabled,
             label: button.textContent.trim(),
             chipHidden: !chip || chip.hidden,
+            banner: document.querySelector('#bannerSlot').innerText,
             body: document.body.innerText,
           };
         })()`,
@@ -440,6 +441,9 @@ async function main() {
       assert.equal(ui.disabled, false, 'a weeks-long provider wait parked Send');
       assert.equal(ui.label, 'Send', 'Send reads as queued: ' + ui.label);
       assert.equal(ui.chipHidden, true, 'a gate chip is counting down a weeks-long wait');
+      // Reported where the user can see it, not only in the screen-reader region.
+      assert.match(ui.banner, /26d 14h/, 'the weeks-long wait is not reported: ' + ui.banner);
+      assert.doesNotMatch(ui.banner, /\d{4,}m/, 'the report prints the wait as four figures of minutes');
       assert.doesNotMatch(ui.body, /\d{4,}m ?\d{2}s/, 'the wait is printed as four figures of minutes');
       // The next press goes out at once instead of joining a held queue.
       await setScenario(info, 'direct');

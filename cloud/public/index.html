@@ -28,26 +28,35 @@ function isCooling(untilMs, nowMs) {
   return Number(untilMs) > nowMs;
 }
 
-/** Composer countdown label for a cooldown ending at untilMs. */
-function retryLabel(untilMs, nowMs) {
-  const left = Number(untilMs) - nowMs;
-  if (left <= 0) return 'ready';
-  const total = Math.ceil(left / 1000);
+/** A wait as '26d 14h', '1h 00m', '1m 30s' or '3s' — no prefix, no rounding up
+ * past the clock unit. A provider can hand back a reset date weeks away (a
+ * monthly quota), so a long wait is said in days instead of four figures of
+ * minutes; below an hour nothing changes. */
+function durationText(ms) {
+  const total = Math.max(0, Math.ceil(Number(ms) / 1000));
+  if (!total) return '0s';
   const days = Math.floor(total / 86400);
   const hours = Math.floor((total % 86400) / 3600);
   const minutes = Math.floor((total % 3600) / 60);
   const seconds = total % 60;
-  // A provider can hand back a reset date weeks away (a monthly quota), so the
-  // label says the size of that wait instead of counting it in minutes.
-  if (days) return `retry in ${days}d ${hours}h`;
-  if (hours) return `retry in ${hours}h ${String(minutes).padStart(2, '0')}m`;
-  return `retry in ${minutes ? `${minutes}m ${String(seconds).padStart(2, '0')}s` : `${seconds}s`}`;
+  if (days) return `${days}d ${hours}h`;
+  if (hours) return `${hours}h ${String(minutes).padStart(2, '0')}m`;
+  if (minutes) return `${minutes}m ${String(seconds).padStart(2, '0')}s`;
+  return `${seconds}s`;
+}
+
+/** Composer countdown label for a cooldown ending at untilMs. */
+function retryLabel(untilMs, nowMs) {
+  const left = Number(untilMs) - nowMs;
+  if (left <= 0) return 'ready';
+  return `retry in ${durationText(left)}`;
 }
 
 globalThis.FreewayCooling = {
   DEFAULT_COOLDOWN_MS,
   cooldownUntil,
   isCooling,
+  durationText,
   retryLabel,
 };
 
@@ -4213,24 +4222,8 @@ globalThis.FreewayFallbackNote = {
         return Math.max(0, (Number(state.sendGateUntil) || 0) - Date.now());
       }
 
-      // One duration shape for the chip and the held-message notices, so a
-      // long gate reads '15m 00s' instead of '900s'. Past an hour it switches
-      // to hours and days: a provider that sends a reset date weeks away must
-      // not be printed as four figures of minutes.
-      function durationText(left) {
-        const total = Math.max(0, Math.ceil(Number(left) / 1000));
-        const days = Math.floor(total / 86_400);
-        const hours = Math.floor((total % 86_400) / 3_600);
-        const minutes = Math.floor((total % 3_600) / 60);
-        const seconds = total % 60;
-        if (days) return days + 'd ' + hours + 'h';
-        if (hours) return hours + 'h ' + String(minutes).padStart(2, '0') + 'm';
-        if (minutes) return minutes + 'm ' + String(seconds).padStart(2, '0') + 's';
-        return seconds + 's';
-      }
-
       function gateText(left) {
-        return 'next send in ' + durationText(left);
+        return 'next send in ' + FreewayCooling.durationText(left);
       }
 
       function renderGateChip() {
@@ -4325,7 +4318,13 @@ globalThis.FreewayFallbackNote = {
         if (requested > HOLD_MAX_MS) {
           stopSendGate();
           renderSendGate();
-          announce('The provider asked for ' + durationText(requested) + '. Your message is not held; try another model.');
+          banner(
+            'The provider asked for ' +
+              FreewayCooling.durationText(requested) +
+              ' — your message is not held. Try another model.',
+            'close',
+            () => {},
+          );
           return;
         }
         const wait = requested;
@@ -4374,8 +4373,8 @@ globalThis.FreewayFallbackNote = {
           rows.push([
             throttle ? 'This address' : 'Provider limit',
             throttle
-              ? 'The Worker allows 30 chat requests a minute from one address. You can send again in ' + durationText(left) + '.'
-              : 'The provider refused this turn. You can send again in ' + durationText(left) + '.',
+              ? 'The Worker allows 30 chat requests a minute from one address. You can send again in ' + FreewayCooling.durationText(left) + '.'
+              : 'The provider refused this turn. You can send again in ' + FreewayCooling.durationText(left) + '.',
           ]);
         }
         const block = state.lastBlock;
@@ -4384,7 +4383,7 @@ globalThis.FreewayFallbackNote = {
           rows.push([
             "Today's shared budget",
             (wait
-              ? 'No shared-key turns are left; they reset in ' + durationText(wait) + ' (00:00 UTC). '
+              ? 'No shared-key turns are left; they reset in ' + FreewayCooling.durationText(wait) + ' (00:00 UTC). '
               : 'No shared-key turns are left today. ') + 'Paste your own key to keep going.',
           ]);
         }
@@ -4392,7 +4391,7 @@ globalThis.FreewayFallbackNote = {
         if (cooling.length) {
           rows.push([
             'Cooling models',
-            cooling.map((entry) => entry.model + ' — ' + durationText(entry.until - Date.now())).join(', '),
+            cooling.map((entry) => entry.model + ' — ' + FreewayCooling.durationText(entry.until - Date.now())).join(', '),
           ]);
         }
         if (state.queue.length) {
@@ -4648,7 +4647,7 @@ globalThis.FreewayFallbackNote = {
           state.queue.unshift(item);
           renderSendQueue();
           banner(
-            'Still rate limited — this goes out first in ' + durationText(gateLeft()) + '.',
+            'Still rate limited — this goes out first in ' + FreewayCooling.durationText(gateLeft()) + '.',
             'close',
             () => {},
           );
@@ -4682,7 +4681,7 @@ globalThis.FreewayFallbackNote = {
               : '';
         banner(
           (gateLeft()
-            ? 'Rate limited — ' + held + '. The first goes out in ' + durationText(gateLeft()) + '.'
+            ? 'Rate limited — ' + held + '. The first goes out in ' + FreewayCooling.durationText(gateLeft()) + '.'
             : state.queue.length === 1
               ? 'Held — it goes out when this answer finishes.'
               : 'Held — ' + state.queue.length + ' messages go out when this answer finishes.') + unsaved,

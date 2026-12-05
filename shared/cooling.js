@@ -23,25 +23,34 @@ export function isCooling(untilMs, nowMs) {
   return Number(untilMs) > nowMs;
 }
 
-/** Composer countdown label for a cooldown ending at untilMs. */
-export function retryLabel(untilMs, nowMs) {
-  const left = Number(untilMs) - nowMs;
-  if (left <= 0) return 'ready';
-  const total = Math.ceil(left / 1000);
+/** A wait as '26d 14h', '1h 00m', '1m 30s' or '3s' — no prefix, no rounding up
+ * past the clock unit. A provider can hand back a reset date weeks away (a
+ * monthly quota), so a long wait is said in days instead of four figures of
+ * minutes; below an hour nothing changes. */
+export function durationText(ms) {
+  const total = Math.max(0, Math.ceil(Number(ms) / 1000));
+  if (!total) return '0s';
   const days = Math.floor(total / 86400);
   const hours = Math.floor((total % 86400) / 3600);
   const minutes = Math.floor((total % 3600) / 60);
   const seconds = total % 60;
-  // A provider can hand back a reset date weeks away (a monthly quota), so the
-  // label says the size of that wait instead of counting it in minutes.
-  if (days) return `retry in ${days}d ${hours}h`;
-  if (hours) return `retry in ${hours}h ${String(minutes).padStart(2, '0')}m`;
-  return `retry in ${minutes ? `${minutes}m ${String(seconds).padStart(2, '0')}s` : `${seconds}s`}`;
+  if (days) return `${days}d ${hours}h`;
+  if (hours) return `${hours}h ${String(minutes).padStart(2, '0')}m`;
+  if (minutes) return `${minutes}m ${String(seconds).padStart(2, '0')}s`;
+  return `${seconds}s`;
+}
+
+/** Composer countdown label for a cooldown ending at untilMs. */
+export function retryLabel(untilMs, nowMs) {
+  const left = Number(untilMs) - nowMs;
+  if (left <= 0) return 'ready';
+  return `retry in ${durationText(left)}`;
 }
 
 globalThis.FreewayCooling = {
   DEFAULT_COOLDOWN_MS,
   cooldownUntil,
   isCooling,
+  durationText,
   retryLabel,
 };

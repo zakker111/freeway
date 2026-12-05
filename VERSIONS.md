@@ -359,12 +359,14 @@ a longer answer is reported in the transcript and the composer stays open, which
 leaves switching model as the visible fix. Both pages share the rule, and every
 duration label (gate chip, held-message notices, cooling countdown) reads days
 and hours past the hour mark. The cloud page's browser regression answers with a
-`Retry-After` of 26 days and asserts Send stays live, the chip stays hidden and
-the next message goes out at once, while a 3-second limit still holds it. The
-cooldown browser suite drives the same header through the real desktop app and
-requires the status line to read `next send in 26d 14h · not queued`, no held
-message and the next send to reach the provider at once; with the cap removed it
-fails.
+`Retry-After` of 26 days and asserts the banner reports `26d 14h`, Send stays
+live, the chip stays hidden and the next message goes out at once, while a
+3-second limit still holds it. The cooldown browser suite drives the same header
+through the real desktop app and requires the status line to say the provider
+asked for `26d 14h` and nothing is held, no queued message, and the next send to
+reach the provider at once; with the cap removed it fails. Both editions print
+that wait with the one `durationText` in `shared/cooling.js` — which also backs
+the cooling countdown — rather than keeping a copy of the day/hour maths each.
 
 The post-tool nudge — the follow-up request that asks for words after a model
 only called tools — was the one request with no signal at all, so a provider
