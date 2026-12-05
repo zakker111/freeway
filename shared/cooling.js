@@ -28,8 +28,14 @@ export function retryLabel(untilMs, nowMs) {
   const left = Number(untilMs) - nowMs;
   if (left <= 0) return 'ready';
   const total = Math.ceil(left / 1000);
-  const minutes = Math.floor(total / 60);
+  const days = Math.floor(total / 86400);
+  const hours = Math.floor((total % 86400) / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
   const seconds = total % 60;
+  // A provider can hand back a reset date weeks away (a monthly quota), so the
+  // label says the size of that wait instead of counting it in minutes.
+  if (days) return `retry in ${days}d ${hours}h`;
+  if (hours) return `retry in ${hours}h ${String(minutes).padStart(2, '0')}m`;
   return `retry in ${minutes ? `${minutes}m ${String(seconds).padStart(2, '0')}s` : `${seconds}s`}`;
 }
 

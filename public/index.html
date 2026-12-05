@@ -33,8 +33,14 @@ function retryLabel(untilMs, nowMs) {
   const left = Number(untilMs) - nowMs;
   if (left <= 0) return 'ready';
   const total = Math.ceil(left / 1000);
-  const minutes = Math.floor(total / 60);
+  const days = Math.floor(total / 86400);
+  const hours = Math.floor((total % 86400) / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
   const seconds = total % 60;
+  // A provider can hand back a reset date weeks away (a monthly quota), so the
+  // label says the size of that wait instead of counting it in minutes.
+  if (days) return `retry in ${days}d ${hours}h`;
+  if (hours) return `retry in ${hours}h ${String(minutes).padStart(2, '0')}m`;
   return `retry in ${minutes ? `${minutes}m ${String(seconds).padStart(2, '0')}s` : `${seconds}s`}`;
 }
 
@@ -6932,9 +6938,15 @@ globalThis.FreewayFallbackNote = {
       }
 
       function gateText(left) {
-        const total = Math.ceil(left / 1000);
-        const minutes = Math.floor(total / 60);
+        const total = Math.max(0, Math.ceil(Number(left) / 1000));
+        const days = Math.floor(total / 86400);
+        const hours = Math.floor((total % 86400) / 3600);
+        const minutes = Math.floor((total % 3600) / 60);
         const seconds = total % 60;
+        // Past an hour, hours and days: a reset date weeks away must not print
+        // as four figures of minutes.
+        if (days) return "next send in " + days + "d " + hours + "h";
+        if (hours) return "next send in " + hours + "h " + String(minutes).padStart(2, "0") + "m";
         return (
           "next send in " +
           (minutes ? minutes + "m " : "") +
@@ -6976,8 +6988,21 @@ globalThis.FreewayFallbackNote = {
         state.sendGateUntil = 0;
       }
 
+      // Only a short wait is worth parking the composer for: a provider that
+      // asks for longer is saying the turn cannot succeed soon, and holding the
+      // typed message for hours hides the fix (switch model) instead of showing
+      // it. The same cap the automatic retry uses.
+      const HOLD_MAX_MS = 60_000;
+
       function startSendGate(ms) {
-        const wait = Number(ms) > 0 ? Number(ms) : 2_000;
+        const requested = Number(ms) > 0 ? Number(ms) : 2_000;
+        if (requested > HOLD_MAX_MS) {
+          stopSendGate();
+          renderSendGate();
+          setStatus("rate limited · " + gateText(requested) + " · not queued, try another model");
+          return;
+        }
+        const wait = requested;
         if (state.gateTimer) clearInterval(state.gateTimer);
         state.sendGateUntil = Date.now() + wait;
         renderSendGate();

@@ -351,6 +351,17 @@ drives a silent provider, a stream that goes quiet, a cut-off and a stream that
 outlives the budget through the real fetch handler, then asserts the running
 totals, the per-attempt rows and a finished turn that records `ok` with no wait.
 
+A rate-limited provider's `Retry-After` was trusted as the send gate's length,
+so a reset date weeks away — a monthly quota sends one — parked the composer and
+held the next message for 26 days, printed as `38291m 40s`. The gate now enforces
+at most a minute of waiting, the same ceiling the automatic retry already used:
+a longer answer is reported in the transcript and the composer stays open, which
+leaves switching model as the visible fix. Both pages share the rule, and every
+duration label (gate chip, held-message notices, cooling countdown) reads days
+and hours past the hour mark. The cloud page's browser regression answers with a
+`Retry-After` of 26 days and asserts Send stays live, the chip stays hidden and
+the next message goes out at once, while a 3-second limit still holds it.
+
 The post-tool nudge — the follow-up request that asks for words after a model
 only called tools — was the one request with no signal at all, so a provider
 that went silent there held the turn open indefinitely. It now runs under its

@@ -84,6 +84,33 @@ function installHarness() {
       if (harness.scenario === 'fallback-long') {
         return streamAnswer('mock/beta-free', { from: 'mock/alpha-free', ms: 60000 });
       }
+      if (harness.scenario === 'rate-limit-days') {
+        // A quota reset date weeks away: the page must report that wait, not
+        // park the composer and the next message behind it.
+        return json(
+          {
+            error: 'upstream_rate',
+            message: 'OpenRouter is rate limiting this model. Try again in a moment.',
+            model: 'mock/alpha-free',
+            retryAfterMs: 2_297_500_000,
+          },
+          429,
+          { 'retry-after': '2297500' },
+        );
+      }
+      if (harness.scenario === 'rate-limit-short') {
+        // A wait short enough to be worth holding the next message for.
+        return json(
+          {
+            error: 'upstream_rate',
+            message: 'OpenRouter is rate limiting this model. Try again in a moment.',
+            model: 'mock/alpha-free',
+            retryAfterMs: 3_000,
+          },
+          429,
+          { 'retry-after': '3' },
+        );
+      }
       if (harness.scenario === 'cut-off') {
         // The Worker's idle limit fired after some text: the frames say the
         // answer is cut off and that the text already sent should stay.
@@ -390,6 +417,53 @@ async function main() {
       const message = await evaluate(cdp, lastMessageExpression());
       assert.match(message.bubble, /Half an answer\./, 'branching lost the text: ' + JSON.stringify(message));
       assert.match(message.text, /cut off/, 'branching presented the fragment as finished: ' + JSON.stringify(message));
+    });
+
+    await check('a provider reset date weeks away is reported, not held', async () => {
+      await openPage(info, `http://127.0.0.1:${started.port}/`);
+      await setScenario(info, 'rate-limit-days');
+      await send(info, 'Are you there?');
+      await waitForPage(cdp, `/rate limiting/.test(${lastMessageExpression()}.text)`, 8000);
+      const ui = await evaluate(
+        cdp,
+        `(() => {
+          const button = document.querySelector('#send');
+          const chip = document.querySelector('#nextSend');
+          return {
+            disabled: button.disabled,
+            label: button.textContent.trim(),
+            chipHidden: !chip || chip.hidden,
+            body: document.body.innerText,
+          };
+        })()`,
+      );
+      assert.equal(ui.disabled, false, 'a weeks-long provider wait parked Send');
+      assert.equal(ui.label, 'Send', 'Send reads as queued: ' + ui.label);
+      assert.equal(ui.chipHidden, true, 'a gate chip is counting down a weeks-long wait');
+      assert.doesNotMatch(ui.body, /\d{4,}m ?\d{2}s/, 'the wait is printed as four figures of minutes');
+      // The next press goes out at once instead of joining a held queue.
+      await setScenario(info, 'direct');
+      await send(info, 'Second try.');
+    });
+
+    await check('a short provider wait still holds the next message', async () => {
+      await openPage(info, `http://127.0.0.1:${started.port}/`);
+      await setScenario(info, 'rate-limit-short');
+      await send(info, 'Wait a moment.');
+      // The page spends a few automatic retries on a short limit before it
+      // gives up and holds the composer, so this wait is longer than 8s.
+      await waitForPage(cdp, "document.querySelector('#send').disabled === true", 20_000);
+      const ui = await evaluate(
+        cdp,
+        `(() => {
+          const chip = document.querySelector('#nextSend');
+          return { label: document.querySelector('#send').textContent.trim(), chip: chip ? chip.textContent.trim() : '' };
+        })()`,
+      );
+      assert.equal(ui.label, 'Queued', 'a short wait no longer holds the next message');
+      assert.match(ui.chip, /next send in [1-3]s/, 'the chip does not count the short wait down');
+      // Let the gate clear so the next check starts from an open composer.
+      await sleep(3300);
     });
 
     await check('a direct answer from the preferred model stays quiet', async () => {

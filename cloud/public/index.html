@@ -33,8 +33,14 @@ function retryLabel(untilMs, nowMs) {
   const left = Number(untilMs) - nowMs;
   if (left <= 0) return 'ready';
   const total = Math.ceil(left / 1000);
-  const minutes = Math.floor(total / 60);
+  const days = Math.floor(total / 86400);
+  const hours = Math.floor((total % 86400) / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
   const seconds = total % 60;
+  // A provider can hand back a reset date weeks away (a monthly quota), so the
+  // label says the size of that wait instead of counting it in minutes.
+  if (days) return `retry in ${days}d ${hours}h`;
+  if (hours) return `retry in ${hours}h ${String(minutes).padStart(2, '0')}m`;
   return `retry in ${minutes ? `${minutes}m ${String(seconds).padStart(2, '0')}s` : `${seconds}s`}`;
 }
 
@@ -4208,12 +4214,19 @@ globalThis.FreewayFallbackNote = {
       }
 
       // One duration shape for the chip and the held-message notices, so a
-      // long gate reads '15m 00s' instead of '900s'.
+      // long gate reads '15m 00s' instead of '900s'. Past an hour it switches
+      // to hours and days: a provider that sends a reset date weeks away must
+      // not be printed as four figures of minutes.
       function durationText(left) {
-        const total = Math.ceil(left / 1000);
-        const minutes = Math.floor(total / 60);
+        const total = Math.max(0, Math.ceil(Number(left) / 1000));
+        const days = Math.floor(total / 86_400);
+        const hours = Math.floor((total % 86_400) / 3_600);
+        const minutes = Math.floor((total % 3_600) / 60);
         const seconds = total % 60;
-        return (minutes ? minutes + 'm ' : '') + String(seconds).padStart(minutes ? 2 : 1, '0') + 's';
+        if (days) return days + 'd ' + hours + 'h';
+        if (hours) return hours + 'h ' + String(minutes).padStart(2, '0') + 'm';
+        if (minutes) return minutes + 'm ' + String(seconds).padStart(2, '0') + 's';
+        return seconds + 's';
       }
 
       function gateText(left) {
@@ -4300,8 +4313,22 @@ globalThis.FreewayFallbackNote = {
         announce('The wait is over. You can send again.');
       }
 
+      // A gate parks the composer and holds what the user typed. That is worth
+      // doing for a short provider wait; a long one is not a wait at all, it is
+      // "this turn cannot succeed soon", and holding a message for hours (a
+      // monthly quota sends a reset date weeks away) hides the real fix, which
+      // is switching model. Only the short wait is enforced.
+      const HOLD_MAX_MS = 60_000;
+
       function startSendGate(ms, reason = '') {
-        const wait = Number(ms) > 0 ? Number(ms) : 2_000;
+        const requested = Number(ms) > 0 ? Number(ms) : 2_000;
+        if (requested > HOLD_MAX_MS) {
+          stopSendGate();
+          renderSendGate();
+          announce('The provider asked for ' + durationText(requested) + '. Your message is not held; try another model.');
+          return;
+        }
+        const wait = requested;
         if (state.gateTimer) clearInterval(state.gateTimer);
         state.sendGateUntil = Date.now() + wait;
         state.gateReason = String(reason || '');
