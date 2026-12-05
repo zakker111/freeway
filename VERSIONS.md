@@ -5,7 +5,7 @@ change. The running app reports its version in the header badge and at `GET /api
 
 | Version | Date | Summary |
 |---|---|---|
-| 2.38.33 | 2026-12-05 | A silent provider is given up on after 20 seconds instead of 120 without walking the fallback chain, a stream that goes quiet is cut after 30, one budget covers a round's attempts, a timeout test proves all three aborts, and a stream that dies mid-answer says so instead of passing for a finished answer |
+| 2.38.33 | 2026-12-05 | A silent provider is given up on after 20 seconds instead of 120 without walking the fallback chain, a stream that goes quiet is cut after 30, one budget covers a round's attempts, a timeout test proves all three aborts, and a stream that dies mid-answer says so instead of passing for a finished answer; the cloud Worker and page get the same three waits and the same cut-off notice |
 | 2.38.32 | 2026-12-04 | A rewritten git origin is refused, stale fallback notices clear when a chat changes, a torn config recovers from its backup, the cloud budget counts every deployment key and refuses an unconfirmed insert, provider cooldowns are honored exactly, and a release with no notes fails |
 | 2.38.31 | 2026-11-19 | A Node test drives topic detection and the picker against a stub document with injected dice and clock, and the picker rolls the contextual pool once per message instead of twice |
 | 2.38.30 | 2026-11-19 | A browser stage puts a 6k-character assistant reply over a debugging draft, so a tip that describes the draft cannot come from the reply |
@@ -318,6 +318,19 @@ been cleared, so a provider that sent 500 headers and then stalled the body hung
 the turn with no timeout at all. That read now happens under the same idle limit
 as the stream, and the timeout suite covers it with a mock that sends 500
 headers, half a body and then nothing.
+
+The cloud edition had the same defect in a different shape: every attempt got a
+flat 120 seconds, a started stream body had no idle limit, and a stream that
+broke after text arrived was relayed as a generic `stream_failed`.
+`cloud/worker.mjs` now uses the desktop app's three waits — headers within 20
+seconds, 30 seconds of silence at most once a stream has started, and one
+120-second budget for that request's model attempts — reads a refused
+response's body under the same idle limit, and ends a broken stream with
+`reason: "cut-off"` and `keepText: true`. The cloud page keeps the text it has
+and puts the notice underneath, as the desktop page does. `cloud/test.mjs`
+covers a silent provider (one attempt, not the whole chain), a stream that goes
+quiet mid-answer, a stream that never starts, and a stalled 500 body; the cloud
+browser regression adds the page side of the cut-off.
 
 ## 2.38.32 — 2026-12-04
 

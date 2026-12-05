@@ -84,6 +84,20 @@ function installHarness() {
       if (harness.scenario === 'fallback-long') {
         return streamAnswer('mock/beta-free', { from: 'mock/alpha-free', ms: 60000 });
       }
+      if (harness.scenario === 'cut-off') {
+        // The Worker's idle limit fired after some text: the frames say the
+        // answer is cut off and that the text already sent should stay.
+        return sse([
+          { delta: 'Half an answer.' },
+          {
+            error: 'timeout',
+            reason: 'cut-off',
+            keepText: true,
+            message:
+              'The provider stopped responding mid-answer (30 seconds of silence), so this reply is cut off.',
+          },
+        ]);
+      }
       if (harness.scenario === 'fallback-tool') {
         return json({
           text: 'An answer.',
@@ -206,6 +220,18 @@ async function send(browser, text) {
   await waitForPage(browser.cdp, `window.__cloudFallbackHarness.calls.length === ${before + 1}`, 8000);
 }
 
+function lastMessageExpression() {
+  return `(() => {
+    const nodes = [...document.querySelectorAll('#thread .msg')];
+    const node = nodes[nodes.length - 1];
+    return {
+      text: node ? node.textContent : '',
+      bubble: node ? (node.querySelector('.bubble')?.textContent || '') : '',
+      error: node ? node.classList.contains('error') : false,
+    };
+  })()`;
+}
+
 function noteExpression() {
   return `(() => {
     const node = document.querySelector('#fallbackNote');
@@ -318,6 +344,20 @@ async function main() {
       const note = await evaluate(cdp, noteExpression());
       assert.match(note.text, /Answered via mock\/beta-free instead of mock\/alpha-free/);
       assert.match(note.text, /cooling, retry in \d+s/);
+    });
+
+    await check('a cut-off answer keeps its text and says it was cut off', async () => {
+      await openPage(info, `http://127.0.0.1:${started.port}/`);
+      await setScenario(info, 'cut-off');
+      await send(info, 'Answer, then stop talking.');
+      await waitForPage(cdp, `/Half an answer\\./.test(${lastMessageExpression()}.bubble)`, 8000);
+      await waitForPage(cdp, `/cut off/.test(${lastMessageExpression()}.text)`, 8000);
+      const message = await evaluate(cdp, lastMessageExpression());
+      assert.match(message.bubble, /Half an answer\./, 'the streamed text was wiped: ' + JSON.stringify(message));
+      assert.match(message.text, /stopped responding mid-answer/);
+      assert.match(message.text, /cut off/);
+      assert.equal(/That did not work/.test(message.text), false, 'the cut-off was reported as a plain failure');
+      assert.equal(await chatCalls(info), 1, 'a cut-off answer was retried');
     });
 
     await check('a direct answer from the preferred model stays quiet', async () => {

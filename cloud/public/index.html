@@ -4741,6 +4741,8 @@ globalThis.FreewayFallbackNote = {
 
         state.abort = new AbortController();
         const startedAt = Date.now();
+        // Declared outside the try so the catch can keep a cut-off answer's text.
+        let answer = '';
         try {
           const headers = { 'content-type': 'application/json' };
           Object.assign(headers, providerHeaders());
@@ -4757,7 +4759,6 @@ globalThis.FreewayFallbackNote = {
           );
           outgoing.max_tokens = settings.maxTokens;
           if (settings.temperature !== null) outgoing.temperature = settings.temperature;
-          let answer = '';
           let info = null;
           let retriedFrom = '';
           let fallbackMs = 0;
@@ -4806,6 +4807,10 @@ globalThis.FreewayFallbackNote = {
               if (event.error) {
                 throw Object.assign(new Error(event.message || 'The stream stopped early.'), {
                   code: event.error,
+                  reason: event.reason || '',
+                  // The deltas above this frame are a real, partial answer: keep
+                  // them rather than replacing the bubble with the error.
+                  keepText: Boolean(event.keepText),
                   retryAfterMs: Number(event.retryAfterMs) || 0,
                 });
               }
@@ -4885,6 +4890,14 @@ globalThis.FreewayFallbackNote = {
           if (error.name === 'AbortError') {
             pending.wrap.remove();
             state.messages.pop();
+          } else if (error.keepText && answer.trim()) {
+            // The text above is a real, partial answer: keep it and put the
+            // cut-off notice underneath instead of replacing it.
+            pending.wrap.className = 'msg error';
+            pending.bubble.classList.remove('cursor');
+            pending.bubble.innerHTML = renderMarkdown(answer);
+            meta.textContent = '';
+            addMeta(pending.wrap, error.message, answer);
           } else {
             pending.wrap.className = 'msg error';
             pending.bubble.textContent = '';

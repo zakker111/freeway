@@ -8,7 +8,7 @@
 import http from 'node:http';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import worker, { PROVIDERS as CLOUD_PROVIDERS } from './dist/worker.mjs';
+import worker, { PROVIDERS as CLOUD_PROVIDERS, TIMEOUTS as CLOUD_TIMEOUTS } from './dist/worker.mjs';
 import { PROVIDERS as DESKTOP_PROVIDERS, isAllowedModel, freePlanLabel, limitLines } from '../lib/providers.mjs';
 
 // A separate module instance gives this edge-case test a cold catalog cache.
@@ -64,6 +64,8 @@ let lastChatBody = null;
 let lastChatHeaders = null;
 let chatMode = 'ok';
 const chatCalls = [];
+// Responses held open on purpose by the timeout cases; destroyed at the end.
+const held = new Set();
 const chatFailures = new Map();
 const mock = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://127.0.0.1');
@@ -125,6 +127,39 @@ const mock = http.createServer(async (req, res) => {
         ...(failed.retryAfter ? { 'retry-after': failed.retryAfter } : {}),
       });
       res.end(JSON.stringify({ error: { message: `mock failure ${failed.status}` } }));
+      return;
+    }
+    if (chatMode === 'stall-before-headers') {
+      // Accepted and then silent: the first-byte limit is the only way out.
+      held.add(res);
+      return;
+    }
+    if (chatMode === 'stall-headers') {
+      // Headers, then nothing: the provider is alive and has stopped talking.
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.flushHeaders?.();
+      held.add(res);
+      return;
+    }
+    if (chatMode === 'stream-cut') {
+      // Some text arrives and then the provider dies: a cut-off answer, not a
+      // finished one.
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write(
+        `data: ${JSON.stringify({
+          model: lastChatBody.model,
+          choices: [{ delta: { content: 'half an answer' } }],
+        })}\n\n`,
+      );
+      held.add(res);
+      return;
+    }
+    if (chatMode === 'stall-error-body') {
+      // A 500 whose body never finishes: the error path reads it, so that read
+      // needs the same bound as the stream.
+      res.writeHead(500, { 'content-type': 'application/json' });
+      res.write('{"error":');
+      held.add(res);
       return;
     }
     if (chatMode === 'echo-key') {
@@ -393,6 +428,113 @@ async function main() {
     } finally {
       chatFailures.clear();
     }
+  });
+
+  await check('a silent cloud provider stops at the first-byte limit', async () => {
+    chatMode = 'stall-before-headers';
+    chatCalls.length = 0;
+    try {
+      const started = Date.now();
+      const response = await request(
+        envWith({ FIRST_BYTE_MS: '300', STREAM_IDLE_MS: '1000', TURN_BUDGET_MS: '5000' }),
+        { body: { ...chatBody, stream: true } },
+      );
+      const ms = Date.now() - started;
+      assert.equal(response.status, 504);
+      const body = await response.json();
+      assert.equal(body.error, 'timeout');
+      assert.match(body.message, /did not answer within 0\.3 seconds/);
+      assert.ok(ms >= 150 && ms <= 1500, `the abort fired at ${ms}ms, expected about 300ms`);
+      assert.equal(chatCalls.length, 1, 'the chain was walked after a stall');
+    } finally {
+      chatMode = 'ok';
+    }
+  });
+
+  await check('a cloud stream that goes quiet is cut off and keeps its text', async () => {
+    chatMode = 'stream-cut';
+    chatCalls.length = 0;
+    try {
+      const started = Date.now();
+      const response = await request(
+        envWith({ FIRST_BYTE_MS: '1000', STREAM_IDLE_MS: '300', TURN_BUDGET_MS: '5000' }),
+        { body: { ...chatBody, stream: true } },
+      );
+      assert.equal(response.status, 200);
+      const frames = (await response.text())
+        .split('\n\n')
+        .filter((block) => block.startsWith('data:'))
+        .map((block) => JSON.parse(block.slice(5).trim()));
+      // Measured after the body: a Worker hands over its headers at once, so
+      // the wait only shows up while the stream is being read.
+      const ms = Date.now() - started;
+      assert.equal(
+        frames.some((frame) => frame.delta === 'half an answer'),
+        true,
+        'the text never reached the page',
+      );
+      const error = frames.find((frame) => frame.error);
+      assert.ok(error, 'the cut-off stream ended without an error frame');
+      assert.equal(error.error, 'timeout');
+      assert.equal(error.reason, 'cut-off');
+      assert.equal(error.keepText, true, 'the page cannot keep the text without keepText');
+      assert.match(error.message, /stopped responding mid-answer/);
+      assert.match(error.message, /cut off/);
+      assert.equal(frames.some((frame) => frame.done), false, 'a cut-off answer must not end as done');
+      assert.ok(ms >= 200 && ms <= 1500, `the cut-off arrived at ${ms}ms, expected about 300ms`);
+    } finally {
+      chatMode = 'ok';
+    }
+  });
+
+  await check('a cloud stream that never starts is a timeout, not a cut-off', async () => {
+    chatMode = 'stall-headers';
+    try {
+      const started = Date.now();
+      const response = await request(
+        envWith({ FIRST_BYTE_MS: '1000', STREAM_IDLE_MS: '300', TURN_BUDGET_MS: '5000' }),
+        { body: { ...chatBody, stream: true } },
+      );
+      assert.equal(response.status, 200);
+      const frames = (await response.text())
+        .split('\n\n')
+        .filter((block) => block.startsWith('data:'))
+        .map((block) => JSON.parse(block.slice(5).trim()));
+      const ms = Date.now() - started;
+      const error = frames.find((frame) => frame.error);
+      assert.ok(error, 'the silent stream ended without an error frame');
+      assert.equal(error.error, 'timeout');
+      assert.match(error.message, /stopped sending data for 0\.3 seconds/);
+      assert.equal(error.keepText, undefined, 'an empty answer claimed text to keep');
+      assert.ok(ms >= 200 && ms <= 1500, `the abort fired at ${ms}ms, expected about 300ms`);
+    } finally {
+      chatMode = 'ok';
+    }
+  });
+
+  await check('a stalled error body is bounded like the stream', async () => {
+    chatMode = 'stall-error-body';
+    chatCalls.length = 0;
+    try {
+      const started = Date.now();
+      const response = await request(
+        envWith({ FIRST_BYTE_MS: '1000', STREAM_IDLE_MS: '300', TURN_BUDGET_MS: '5000' }),
+        { body: chatBody },
+      );
+      const ms = Date.now() - started;
+      assert.equal(response.status, 504);
+      const body = await response.json();
+      assert.equal(body.error, 'timeout');
+      assert.match(body.message, /stopped sending data for 0\.3 seconds/);
+      assert.ok(ms >= 200 && ms <= 1500, `the abort fired at ${ms}ms, expected about 300ms`);
+      assert.equal(chatCalls.length, 1, 'a stalled error body was treated as a retryable status');
+    } finally {
+      chatMode = 'ok';
+    }
+  });
+
+  await check('the cloud ships the desktop app\'s three waits', async () => {
+    assert.deepEqual(CLOUD_TIMEOUTS, { firstByteMs: 20_000, idleMs: 30_000, budgetMs: 120_000 });
   });
 
   await check('an upstream key echo is scrubbed from the chat error', async () => {
@@ -847,6 +989,7 @@ async function main() {
     }
   });
 
+  for (const res of held) res.destroy();
   mock.close();
   let failed = 0;
   for (const result of results) {

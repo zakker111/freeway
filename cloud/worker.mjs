@@ -46,6 +46,18 @@ const RATE_MAX = 30;
 // that spends it is fenced to this site, budgeted per visitor, and capped in size.
 const VISITOR_DAILY_LIMIT = 40;
 const SHARED_TURN_TOKENS = 1024;
+// The same three waits as the desktop app, for the same reason: a provider that
+// says nothing must not hold the request open until the edge gives up. Headers
+// arrive within 20 seconds, a started stream must not go quiet for 30, and the
+// 120-second budget covers every model attempt this request makes instead of
+// being paid again on each one. The env names are the desktop app's, so a test
+// and an operator use one vocabulary.
+const FIRST_BYTE_MS = 20_000;
+const STREAM_IDLE_MS = 30_000;
+const TURN_BUDGET_MS = 120_000;
+
+// Exported so a test can assert the defaults without waiting 20 seconds for one.
+export const TIMEOUTS = { firstByteMs: FIRST_BYTE_MS, idleMs: STREAM_IDLE_MS, budgetMs: TURN_BUDGET_MS };
 
 const BASE_HEADERS = {
   'x-content-type-options': 'nosniff',
@@ -543,14 +555,85 @@ function sseFrame(data) {
   return encoder.encode(`data: ${JSON.stringify(data)}\n\n`);
 }
 
+const envMs = (env, name, fallback) => {
+  const value = Number(env?.[name]);
+  return Number.isFinite(value) && value > 0 ? value : fallback;
+};
+
+const limitsFrom = (env) => ({
+  firstByteMs: envMs(env, 'FIRST_BYTE_MS', FIRST_BYTE_MS),
+  idleMs: envMs(env, 'STREAM_IDLE_MS', STREAM_IDLE_MS),
+  budgetMs: envMs(env, 'TURN_BUDGET_MS', TURN_BUDGET_MS),
+});
+
+const secs = (ms) => String(Math.round(ms / 100) / 10);
+
+// One guard per attempt. `waiting` times the response headers, `arm`/`chunk`
+// time the body read, and the budget ends a chain that has spent its time.
+// Which wait fired is recorded here rather than read off the rejection, so the
+// message does not depend on how a runtime reports an aborted body read.
+function stallGuard(budgetMs, limits) {
+  const controller = new AbortController();
+  let stall = null;
+  let timer = null;
+  const abortAfter = (kind, ms) => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      stall = stall || kind;
+      controller.abort();
+    }, Math.max(1, ms));
+  };
+  const budgetTimer = setTimeout(() => {
+    stall = stall || 'budget';
+    controller.abort();
+  }, Math.max(1, budgetMs));
+  return {
+    signal: controller.signal,
+    get stall() {
+      return stall;
+    },
+    waiting: () => abortAfter('first-byte', Math.min(limits.firstByteMs, Math.max(1, budgetMs))),
+    arm: () => abortAfter('idle', limits.idleMs),
+    // The first chunk proves the provider is answering, so the budget stops
+    // guarding this request from then on: a long answer is never cut short.
+    chunk: () => {
+      clearTimeout(budgetTimer);
+      abortAfter('idle', limits.idleMs);
+    },
+    close: () => {
+      clearTimeout(timer);
+      clearTimeout(budgetTimer);
+    },
+  };
+}
+
+// Each wait names itself, instead of every silence reading as one generic
+// network error.
+function stallMessage(limits, kind) {
+  if (kind === 'idle') return `The provider stopped sending data for ${secs(limits.idleMs)} seconds.`;
+  if (kind === 'budget') return `The models used this turn's ${secs(limits.budgetMs)}-second limit before one answered.`;
+  return `The provider did not answer within ${secs(limits.firstByteMs)} seconds.`;
+}
+
+// Text that already reached the page makes a broken stream a cut-off answer,
+// not a provider that never answered.
+function cutOffMessage(limits, kind) {
+  return kind === 'idle'
+    ? `The provider stopped responding mid-answer (${secs(limits.idleMs)} seconds of silence), so this reply is cut off.`
+    : 'The provider stopped responding mid-answer, so this reply is cut off.';
+}
+
 /**
  * Relay the provider's delta stream as compact SSE frames. Failures after the
  * first byte cannot change the status any more, so they travel as an `error`
  * frame the page can render in place.
  */
-function streamAnswer(upstream, { model, started, source, provider, retriedFrom, fallbackRetryAfterMs, memory }) {
+function streamAnswer(upstream, { model, started, source, provider, retriedFrom, fallbackRetryAfterMs, memory, limits, guard }) {
   let modelSeen = model;
   let usage = null;
+  // Whether any text actually reached the page. A stream that dies after text
+  // is a cut-off answer; one that dies before it is an empty timeout.
+  let sent = false;
   return new Response(
     new ReadableStream({
       async start(controller) {
@@ -561,6 +644,8 @@ function streamAnswer(upstream, { model, started, source, provider, retriedFrom,
           while (true) {
             const { done, value } = await reader.read();
             if (done) break;
+            // Every chunk is proof the provider is still talking.
+            guard.chunk();
             buffer += decoder.decode(value, { stream: true });
             const lines = buffer.split('\n');
             buffer = lines.pop() ?? '';
@@ -576,7 +661,10 @@ function streamAnswer(upstream, { model, started, source, provider, retriedFrom,
                 continue;
               }
               const delta = event?.choices?.[0]?.delta?.content;
-              if (typeof delta === 'string' && delta) controller.enqueue(sseFrame({ delta }));
+              if (typeof delta === 'string' && delta) {
+                sent = true;
+                controller.enqueue(sseFrame({ delta }));
+              }
               if (event?.model) modelSeen = event.model;
               if (event?.usage) usage = event.usage;
             }
@@ -594,14 +682,27 @@ function streamAnswer(upstream, { model, started, source, provider, retriedFrom,
             }),
           );
         } catch {
+          const stall = guard.stall;
+          const message = stall
+            ? sent
+              ? cutOffMessage(limits, stall)
+              : stallMessage(limits, stall)
+            : 'The stream stopped early. Try again.';
           try {
             controller.enqueue(
-              sseFrame({ error: 'stream_failed', message: 'The stream stopped early. Try again.' }),
+              sseFrame({
+                error: stall ? 'timeout' : 'stream_failed',
+                message,
+                // `keepText` tells the page the deltas above are a real,
+                // partial answer to keep rather than replace.
+                ...(stall && sent ? { reason: 'cut-off', keepText: true } : {}),
+              }),
             );
           } catch {
             // The client cancelled while the read was failing; nobody to tell.
           }
         } finally {
+          guard.close();
           try {
             controller.close();
           } catch {
@@ -610,6 +711,7 @@ function streamAnswer(upstream, { model, started, source, provider, retriedFrom,
         }
       },
       cancel() {
+        guard.close();
         upstream.body.cancel?.().catch(() => {});
       },
     }),
@@ -763,12 +865,26 @@ async function handleChat(request, env) {
   // change provider.
   const attempts = modelIds.map((model) => ({ provider, key, account, source, model }));
 
+  const limits = limitsFrom(env);
+  const budgetStarted = Date.now();
   let upstream = null;
+  // The guard of the attempt that answered: the body is read under it after
+  // the loop, so it outlives the iteration.
+  let answerGuard = null;
   let used = attempts[0];
   let failure = null;
   let firstFallbackMs = 0;
   for (const [index, attempt] of attempts.entries()) {
     used = attempt;
+    const budgetLeft = limits.budgetMs - (Date.now() - budgetStarted);
+    if (budgetLeft <= 0) {
+      // The chain has spent this request's time; another hop would only add a
+      // wait the visitor has already paid for.
+      failure = publicError(504, 'timeout', stallMessage(limits, 'budget'));
+      break;
+    }
+    const guard = stallGuard(budgetLeft, limits);
+    guard.waiting();
     try {
       const headers = { 'content-type': 'application/json' };
       // Anonymous providers take no credential; sending an empty bearer token
@@ -785,7 +901,7 @@ async function handleChat(request, env) {
         headers,
         // Bounded like the desktop app: a provider that stops talking must not
         // hold the Worker open until the platform kills the request.
-        signal: AbortSignal.timeout(120_000),
+        signal: guard.signal,
         body: JSON.stringify({
           model: attempt.model,
           // Recent images only: older pictures stay visible in the chat but are
@@ -812,18 +928,38 @@ async function handleChat(request, env) {
         }),
       });
     } catch (error) {
-      failure = publicError(
-        502,
-        'upstream_unreachable',
-        `Could not reach ${attempt.provider.label}: ${String(error?.message ?? error).slice(0, 160)}`,
-      );
+      guard.close();
+      const stall = guard.stall;
+      failure = stall
+        ? publicError(504, 'timeout', stallMessage(limits, stall))
+        : publicError(
+            502,
+            'upstream_unreachable',
+            `Could not reach ${attempt.provider.label}: ${String(error?.message ?? error).slice(0, 160)}`,
+          );
       upstream = null;
-      if (index < attempts.length - 1) continue;
+      // A stall is the endpoint, not the model: another model behind the same
+      // provider would wait out the same silence.
+      if (stall || index >= attempts.length - 1) break;
+      continue;
+    }
+    // Headers are in, so the wait is now for the body.
+    guard.arm();
+    if (upstream.ok) {
+      answerGuard = guard;
       break;
     }
-    if (upstream.ok) break;
 
-    const text = await upstream.text();
+    // A refused response still has a body worth reading, and that read can stall
+    // too: the guard is armed, so it fails at the idle limit like the stream.
+    const text = await upstream.text().catch(() => '');
+    const bodyStall = guard.stall;
+    guard.close();
+    if (bodyStall) {
+      failure = publicError(504, 'timeout', stallMessage(limits, bodyStall));
+      upstream = null;
+      break;
+    }
     let payload = null;
     try {
       payload = JSON.parse(text);
@@ -877,10 +1013,17 @@ async function handleChat(request, env) {
       retriedFrom,
       fallbackRetryAfterMs,
       memory,
+      limits,
+      guard: answerGuard,
     });
   }
 
-  const text = await upstream.text();
+  // A single-JSON answer is bounded the same way: the guard of the answering
+  // attempt is still armed while this body is read.
+  const text = await upstream.text().catch(() => '');
+  const answerStall = answerGuard?.stall;
+  answerGuard?.close();
+  if (answerStall) return publicError(504, 'timeout', stallMessage(limits, answerStall));
   let payload = null;
   try {
     payload = JSON.parse(text);

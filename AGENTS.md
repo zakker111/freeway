@@ -17,7 +17,7 @@ proxies the model calls. No framework, no bundler, no dependencies, no user buil
 | Live cooldown-timer check | `node test/timers.mjs` (or `npm run test:timers`) |
 | Browser forbidden-probe regression | `CHROME_BIN=/path/to/chrome npm run test:forbidden` |
 | Browser fallback-notice regression | `CHROME_BIN=/path/to/chrome npm run test:fallback-note` |
-| Browser cloud fallback-notice regression | `CHROME_BIN=/path/to/chrome npm run test:cloud-fallback-note` |
+| Browser cloud fallback-notice and cut-off regression | `CHROME_BIN=/path/to/chrome npm run test:cloud-fallback-note` |
 | Browser cut-off answer regression | `CHROME_BIN=/path/to/chrome npm run test:cutoff` |
 | Browser Chatty regression | `CHROME_BIN=/path/to/chrome npm run test:chatty` |
 | Rebuild the single file | `node build/bundle.mjs` |
@@ -125,7 +125,7 @@ generated, never edited by hand.
 | `public/index.html` | the entire UI — markup, CSS and JS in one file |
 | `cloud/worker.mjs` | Cloudflare Worker: guest-only cloud routes, shared-key budget and OpenRouter proxy |
 | `cloud/public/index.html` | cloud UI: same shell, browser workspace and GitHub rail |
-| `cloud/test.mjs` | cloud Worker suite; imports the built `cloud/dist/worker.mjs` |
+| `cloud/test.mjs` | cloud Worker suite; imports the built `cloud/dist/worker.mjs`, and covers the same first-byte, idle and cut-off waits the desktop suite does |
 | `build/bundle.mjs` | inlines libs + app + page into `freeway.mjs` |
 | `lib/strip-esm.mjs` | one ESM-to-classic helper (`toClassic`) for the bundler, the preview sync and the pages test |
 | `test/cli.mjs` | flags, routes, CSP, body limits, thread conflicts |
