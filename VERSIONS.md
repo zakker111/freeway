@@ -808,6 +808,19 @@ desktop page is now guarded in CI instead of by a one-off script.
   line endings and the repository keeps source text LF, so a Git-for-Windows checkout can no
   longer fail a guard that passes on Linux.
 
+## 2.38.4 — 2026-11-16
+
+A tooling release: the desktop page at phone size is guarded in CI instead of by a
+one-off script.
+
+- **CI renders the desktop page at 390x844.** `test/ui-desktop-390.mjs` boots the real
+  app, proves the version badge comes from its own `/api/config`, checks the page fits the
+  width, streams a turn and lets **Stop** cancel it; the next send still works. Only the
+  provider calls are replaced in the page, and the suite skips (exit 0) where Chrome is
+  absent, like the other UI tests.
+- **Wired into Tests.** A "Browser desktop 390 regression" step runs
+  `npm run test:desktop-390` with `CHROME_BIN=/usr/bin/google-chrome`.
+
 ## 2.38.3 — 2026-11-16
 
 This release collects everything since v2.35.30: the queue, the Why? panel, chat
@@ -828,6 +841,31 @@ archiving, and honest storage warnings in the cloud edition.
   text is kept.
 - **Verified at 390 px.** The queue, the Why? panel, the archive dialog and every warning
   row are checked in a phone-sized browser, in both editions.
+
+## 2.38.2 — 2026-11-16
+
+- **The held queue keeps no ids.** A row addresses its item by identity, so a restored
+  queue and a new one cannot drift apart and no counter has to exist before `state` does.
+- **One path drains it.** `flushHeld()` is the only drain; the gate release asks
+  `queueIsHeld()` instead of repeating the `holdQueue && queue.length` test in three
+  places.
+- **Edits are saved as they are typed.** Each row writes through `saveQueue()` from
+  `oninput`, not only when the field loses focus.
+
+## 2.38.1 — 2026-11-16
+
+- **The queue is read after its key exists.** 2.38.0 declared `QUEUE_KEY` below `state`,
+  so `readStoredQueue()` ran in its temporal dead zone and a reload restored nothing. The
+  const now sits above `state` and the read happens once, into `STORED_QUEUE`.
+
+## 2.38.0 — 2026-11-16
+
+- **A landed answer releases the queue Stop parked.** Both answer paths clear `holdQueue`
+  once the reply lands, so a message parked by Stop goes out behind it instead of waiting
+  for **Send now**.
+- **A reload keeps the queue.** Held messages are written to `localStorage` under
+  `orc.queue.v1` on every change and read back at boot, so a reload no longer eats the
+  text that was held.
 
 ## 2.35.30 — 2026-11-15
 
