@@ -20,3 +20,4 @@ dist/
 *.key
 .wrangler/
 fonts/cache/
+chrome/
