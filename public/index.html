@@ -7340,6 +7340,7 @@ globalThis.FreewayFallbackNote = {
                   throw Object.assign(new Error(event.message || "The request failed."), {
                     code: event.reason,
                     retryAfterMs: Number(event.retryAfterMs) || 0,
+                    keepText: Boolean(event.keepText),
                   });
                 }
               }
@@ -7394,8 +7395,14 @@ globalThis.FreewayFallbackNote = {
             setStatus("");
           } else {
             node.classList.add("error");
-            bubble.textContent = error.message;
-            addMeta(node, "request failed", true);
+            if (error.keepText && answer.trim()) {
+              // The text above is a real, partial answer: keep it and put the
+              // cut-off notice underneath instead of replacing it.
+              addMeta(node, error.message, true);
+            } else {
+              bubble.textContent = error.message;
+              addMeta(node, "request failed", true);
+            }
             if (["rate-limit", "upstream_rate", "rate_limited"].includes(String(error.code || ""))) {
               // Say when the next send is allowed and hold the queue until then.
               startSendGate(error.retryAfterMs || 2_000);

@@ -19,6 +19,7 @@
     "test:timeouts": "node test/timeout.mjs",
     "test:forbidden": "node test/ui-forbidden.mjs",
     "test:fallback-note": "node test/ui-fallback-note.mjs",
+    "test:cutoff": "node test/ui-cutoff.mjs",
     "test:cloud-fallback-note": "node test/ui-cloud-fallback-note.mjs",
     "test:chatty": "node test/ui-chatty.mjs",
     "test:chatty-context": "node test/ui-chatty-context.mjs",

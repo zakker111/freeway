@@ -4,11 +4,12 @@
 //   1. no answer at all      -> the first-byte limit fires (real 20s default)
 //   2. three silent models   -> the chain stops at the first one
 //   3. headers, then silence -> the idle limit cuts the stream
-//   4. a chain of fast errors -> the round budget ends it, once
-//   5. the app still answers afterwards
+//   4. text, then silence    -> reported as a cut-off, not a finished answer
+//   5. a chain of fast errors -> the round budget ends it, once
+//   6. the app still answers afterwards
 //
-// Cases 2 to 5 shrink the waits through the env overrides so they run in about
-// two seconds; case 1 keeps the real defaults and takes ~20s. Run it directly
+// Cases 2 to 6 shrink the waits through the env overrides so they run in about
+// three seconds; case 1 keeps the real defaults and takes ~20s. Run it directly
 // or through `npm run test:timeouts`.
 
 import http from 'node:http';
@@ -80,6 +81,14 @@ async function startMock(ids) {
         });
         res.write('data: [DONE]\n\n');
         res.end();
+        return;
+      }
+      if (id === 'cut/partial') {
+        // Some text arrives and then the provider dies: the case that used to
+        // pass for a finished answer.
+        res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
+        sse(res, { id: 'x', model: id, choices: [{ delta: { content: 'half an answer' } }] });
+        held.add(res);
         return;
       }
       if (id === 'stall/headers') {
@@ -254,7 +263,33 @@ async function main() {
     }
   });
 
-  // 4. A chain of models that fail fast: the sleeps between attempts are the
+  // 4. Text arrived, then the stream died. The fragment must not be passed off
+  //    as a finished answer: the turn reports a cut-off and the page keeps the
+  //    text it already has.
+  await check('a stream that dies mid-answer is reported as cut off', async () => {
+    const mock = await startMock(['cut/partial']);
+    const app = await startApp(mock.base, { FIRST_BYTE_MS: '2000', STREAM_IDLE_MS: '300', TURN_BUDGET_MS: '5000' });
+    try {
+      const result = await turn(app, 'cut/partial');
+      assert.equal(result.text, 'half an answer', 'the page never received the text');
+      const error = errorOf(result);
+      assert.ok(error, 'the turn ended without an error event');
+      assert.equal(error.reason, 'cut-off');
+      assert.match(error.message, /stopped responding mid-answer/);
+      assert.match(error.message, /cut off/);
+      assert.equal(error.keepText, true, 'the page cannot keep the text without keepText');
+      assert.equal(result.events.some((event) => event.type === 'done'), false, 'a cut-off answer must not end as done');
+      assert.ok(
+        result.ms >= 200 && result.ms <= 1500,
+        `the cut-off arrived at ${result.ms}ms, expected about 300ms`
+      );
+    } finally {
+      app.stop();
+      mock.close();
+    }
+  });
+
+  // 5. A chain of models that fail fast: the sleeps between attempts are the
   //    only thing that costs time, and the round budget ends that loop.
   await check('a chain of failing models stops at the round budget', async () => {
     const mock = await startMock(['fail/1', 'fail/2', 'fail/3', 'fail/4', 'fail/5', 'fail/6']);
@@ -274,7 +309,7 @@ async function main() {
     }
   });
 
-  // 5. The same app still answers after all that: the guards clean up.
+  // 6. The same app still answers after all that: the guards clean up.
   await check('the app still answers after a stalled turn', async () => {
     // One model only, so the stalled turn has nowhere to fall back to.
     const mock = await startMock(['one/model']);

@@ -1395,6 +1395,15 @@ function stallGuard(outer, budgetMs) {
   };
 }
 
+// A broken stream that already delivered text is not an empty failure: the
+// partial answer stays on screen, and the page says it was cut off rather
+// than presenting a fragment as a finished reply.
+function cutOffMessage(error) {
+  return stallOf(error)?.kind === 'idle'
+    ? `The provider stopped responding mid-answer (${secs(STREAM_IDLE_MS)} seconds of silence), so this reply is cut off.`
+    : 'The provider stopped responding mid-answer, so this reply is cut off.';
+}
+
 // A provider that stalls before its headers, one that stalls mid-stream and a
 // turn that has spent its budget must each read as what happened rather than
 // as one generic network error.
@@ -1944,8 +1953,12 @@ async function handleChat(req, res) {
           await forwardStream(upstream, res, local, guard.chunk);
         } catch (error) {
           if (!controller.signal.aborted) {
-            failed = { retry: false, reason: 'stream', message: providerFailureMessage(error) };
             streamFailed = true;
+            // Text that already reached the page makes this a cut-off answer,
+            // not a provider that never answered at all.
+            failed = local.text.trim()
+              ? { retry: false, reason: 'cut-off', message: cutOffMessage(error) }
+              : { retry: false, reason: 'stream', message: providerFailureMessage(error) };
           }
         } finally {
           guard.close();
@@ -2373,7 +2386,16 @@ async function handleChat(req, res) {
     }
   }
 
-  if (accumulated.trim().length > 0) {
+  if (lastFailure?.reason === 'cut-off') {
+    // The page already has real text on screen: keep it and say it was cut
+    // off instead of letting `done` pass the fragment off as complete.
+    sseSend(res, {
+      type: 'error',
+      reason: 'cut-off',
+      message: scrubSecrets(lastFailure.message),
+      keepText: true,
+    });
+  } else if (accumulated.trim().length > 0) {
     sseSend(res, {
       type: 'done',
       model: answeredModel ?? chain[0],

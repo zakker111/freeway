@@ -18,6 +18,7 @@ proxies the model calls. No framework, no bundler, no dependencies, no user buil
 | Browser forbidden-probe regression | `CHROME_BIN=/path/to/chrome npm run test:forbidden` |
 | Browser fallback-notice regression | `CHROME_BIN=/path/to/chrome npm run test:fallback-note` |
 | Browser cloud fallback-notice regression | `CHROME_BIN=/path/to/chrome npm run test:cloud-fallback-note` |
+| Browser cut-off answer regression | `CHROME_BIN=/path/to/chrome npm run test:cutoff` |
 | Browser Chatty regression | `CHROME_BIN=/path/to/chrome npm run test:chatty` |
 | Rebuild the single file | `node build/bundle.mjs` |
 | Run | `node app.mjs` or `node freeway.mjs` |

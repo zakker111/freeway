@@ -5,7 +5,7 @@ change. The running app reports its version in the header badge and at `GET /api
 
 | Version | Date | Summary |
 |---|---|---|
-| 2.38.33 | 2026-12-05 | A silent provider is given up on after 20 seconds instead of 120 without walking the fallback chain, a stream that goes quiet is cut after 30, one budget covers a round's attempts, and a timeout test proves all three aborts |
+| 2.38.33 | 2026-12-05 | A silent provider is given up on after 20 seconds instead of 120 without walking the fallback chain, a stream that goes quiet is cut after 30, one budget covers a round's attempts, a timeout test proves all three aborts, and a stream that dies mid-answer says so instead of passing for a finished answer |
 | 2.38.32 | 2026-12-04 | A rewritten git origin is refused, stale fallback notices clear when a chat changes, a torn config recovers from its backup, the cloud budget counts every deployment key and refuses an unconfirmed insert, provider cooldowns are honored exactly, and a release with no notes fails |
 | 2.38.31 | 2026-11-19 | A Node test drives topic detection and the picker against a stub document with injected dice and clock, and the picker rolls the contextual pool once per message instead of twice |
 | 2.38.30 | 2026-11-19 | A browser stage puts a 6k-character assistant reply over a debugging draft, so a tip that describes the draft cannot come from the reply |
@@ -298,6 +298,12 @@ names the limit that fired — "did not answer within 20 seconds", "stopped
 sending data for 30 seconds", "the models used this turn's 120-second limit
 before one answered" — instead of reporting a stream that was still talking as
 a provider that never answered.
+
+A stream that broke after text arrived used to finish quietly: the turn sent
+`done` and the page showed the fragment as a complete answer. It now ends with
+an error that says the provider stopped responding mid-answer, and the page
+keeps the text it already has with that notice underneath instead of replacing
+it.
 
 `test/timeout.mjs` is the regression: a mock provider that never answers, one
 that sends headers and then goes quiet, a provider fronting three silent models
