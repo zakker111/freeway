@@ -47,18 +47,18 @@ const RATE_MAX = 30;
 // that spends it is fenced to this site, budgeted per visitor, and capped in size.
 const VISITOR_DAILY_LIMIT = 40;
 const SHARED_TURN_TOKENS = 1024;
-// The same three waits as the desktop app, for the same reason: a provider that
-// says nothing must not hold the request open until the edge gives up. Headers
-// arrive within 20 seconds, a started stream must not go quiet for 30, and the
-// 120-second budget covers every model attempt this request makes instead of
-// being paid again on each one. The env names are the desktop app's, so a test
-// and an operator use one vocabulary.
+// The same two waits as the desktop app, for the same reason: a provider that
+// says nothing must not hold the request open until the edge gives up. They are
+// liveness guards, not a limit on answer length — every stream chunk resets the
+// idle wait, and a queued model sends keep-alive comments. Headers within 20
+// seconds and 30 seconds of silence are the only invented numbers, and nothing
+// caps the turn's total: the model attempts are capped instead. The env names
+// are the desktop app's, so a test and an operator use one vocabulary.
 const FIRST_BYTE_MS = 20_000;
 const STREAM_IDLE_MS = 30_000;
-const TURN_BUDGET_MS = 120_000;
 
 // Exported so a test can assert the defaults without waiting 20 seconds for one.
-export const TIMEOUTS = { firstByteMs: FIRST_BYTE_MS, idleMs: STREAM_IDLE_MS, budgetMs: TURN_BUDGET_MS };
+export const TIMEOUTS = { firstByteMs: FIRST_BYTE_MS, idleMs: STREAM_IDLE_MS };
 
 // Session telemetry, the same shape the desktop keeps in lib/status.mjs: which
 // wait ended each model attempt, and a running total per wait since this
@@ -67,9 +67,9 @@ export const TIMEOUTS = { firstByteMs: FIRST_BYTE_MS, idleMs: STREAM_IDLE_MS, bu
 const STATUS_MAX_ENTRIES = 60;
 const STATUS_STARTED_AT = Date.now();
 const STATUS_KINDS = new Set(['ok', 'rate-limit', 'upstream', 'request', 'network', 'stream', 'credit']);
-const TIMEOUT_KEYS = { 'first-byte': 'firstByte', idle: 'idle', budget: 'budget', 'cut-off': 'cutOff' };
+const TIMEOUT_KEYS = { 'first-byte': 'firstByte', idle: 'idle', 'cut-off': 'cutOff' };
 const statusAttempts = [];
-const statusTimeouts = { firstByte: 0, idle: 0, budget: 0, cutOff: 0 };
+const statusTimeouts = { firstByte: 0, idle: 0, cutOff: 0 };
 
 // An upstream refusal, named the way the desktop names it.
 function attemptStatus(status) {
@@ -120,9 +120,8 @@ function statusSummary() {
     timeouts: {
       firstByte: statusTimeouts.firstByte,
       idle: statusTimeouts.idle,
-      budget: statusTimeouts.budget,
       cutOff: statusTimeouts.cutOff,
-      total: statusTimeouts.firstByte + statusTimeouts.idle + statusTimeouts.budget + statusTimeouts.cutOff,
+      total: statusTimeouts.firstByte + statusTimeouts.idle + statusTimeouts.cutOff,
     },
   };
 }
@@ -631,16 +630,16 @@ const envMs = (env, name, fallback) => {
 const limitsFrom = (env) => ({
   firstByteMs: envMs(env, 'FIRST_BYTE_MS', FIRST_BYTE_MS),
   idleMs: envMs(env, 'STREAM_IDLE_MS', STREAM_IDLE_MS),
-  budgetMs: envMs(env, 'TURN_BUDGET_MS', TURN_BUDGET_MS),
 });
 
 const secs = (ms) => String(Math.round(ms / 100) / 10);
 
 // One guard per attempt. `waiting` times the response headers, `arm`/`chunk`
-// time the body read, and the budget ends a chain that has spent its time.
-// Which wait fired is recorded here rather than read off the rejection, so the
-// message does not depend on how a runtime reports an aborted body read.
-function stallGuard(budgetMs, limits) {
+// time the body read. Which wait fired is recorded here rather than read off
+// the rejection, so the message does not depend on how a runtime reports an
+// aborted body read. Nothing caps the whole request: the attempts are capped,
+// and each one is bounded by these two waits.
+function stallGuard(limits) {
   const controller = new AbortController();
   let stall = null;
   let timer = null;
@@ -651,27 +650,17 @@ function stallGuard(budgetMs, limits) {
       controller.abort();
     }, Math.max(1, ms));
   };
-  const budgetTimer = setTimeout(() => {
-    stall = stall || 'budget';
-    controller.abort();
-  }, Math.max(1, budgetMs));
   return {
     signal: controller.signal,
     get stall() {
       return stall;
     },
-    waiting: () => abortAfter('first-byte', Math.min(limits.firstByteMs, Math.max(1, budgetMs))),
+    waiting: () => abortAfter('first-byte', limits.firstByteMs),
     arm: () => abortAfter('idle', limits.idleMs),
-    // The first chunk proves the provider is answering, so the budget stops
-    // guarding this request from then on: a long answer is never cut short.
-    chunk: () => {
-      clearTimeout(budgetTimer);
-      abortAfter('idle', limits.idleMs);
-    },
-    close: () => {
-      clearTimeout(timer);
-      clearTimeout(budgetTimer);
-    },
+    // Every chunk is proof the provider is still talking, so a long answer is
+    // never cut short.
+    chunk: () => abortAfter('idle', limits.idleMs),
+    close: () => clearTimeout(timer),
   };
 }
 
@@ -679,7 +668,6 @@ function stallGuard(budgetMs, limits) {
 // network error.
 function stallMessage(limits, kind) {
   if (kind === 'idle') return `The provider stopped sending data for ${secs(limits.idleMs)} seconds.`;
-  if (kind === 'budget') return `The models used this turn's ${secs(limits.budgetMs)}-second limit before one answered.`;
   return `The provider did not answer within ${secs(limits.firstByteMs)} seconds.`;
 }
 
@@ -951,7 +939,6 @@ async function handleChat(request, env) {
   const attempts = modelIds.map((model) => ({ provider, key, account, source, model }));
 
   const limits = limitsFrom(env);
-  const budgetStarted = Date.now();
   let upstream = null;
   // The guard of the attempt that answered: the body is read under it after
   // the loop, so it outlives the iteration.
@@ -966,24 +953,7 @@ async function handleChat(request, env) {
     usedIndex = index + 1;
     const attemptStarted = Date.now();
     usedStarted = attemptStarted;
-    const budgetLeft = limits.budgetMs - (Date.now() - budgetStarted);
-    if (budgetLeft <= 0) {
-      // The chain has spent this request's time; another hop would only add a
-      // wait the visitor has already paid for.
-      failure = publicError(504, 'timeout', stallMessage(limits, 'budget'));
-      // The budget ended the turn before this hop could start; still the limit
-      // firing, so it is counted like the waits that fire inside an attempt.
-      recordAttempt({
-        model: attempt.model,
-        provider: attempt.provider.id,
-        attempt: usedIndex,
-        status: 'network',
-        ms: Date.now() - budgetStarted,
-        timeout: 'budget',
-      });
-      break;
-    }
-    const guard = stallGuard(budgetLeft, limits);
+    const guard = stallGuard(limits);
     guard.waiting();
     try {
       const headers = { 'content-type': 'application/json' };

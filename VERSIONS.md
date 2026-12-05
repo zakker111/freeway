@@ -5,7 +5,7 @@ change. The running app reports its version in the header badge and at `GET /api
 
 | Version | Date | Summary |
 |---|---|---|
-| 2.38.33 | 2026-12-05 | A silent provider is given up on after 20 seconds instead of 120 without walking the fallback chain, a stream that goes quiet is cut after 30, one budget covers a round's attempts, a timeout test proves all three aborts, and a stream that dies mid-answer says so instead of passing for a finished answer; the cloud Worker and page get the same three waits and the same cut-off notice, the status log counts which wait fired so the limits can be tuned, a cut-off answer keeps its notice after a reload, and the cloud Worker reports the same per-attempt waits and running totals on `/api/status` |
+| 2.38.33 | 2026-12-05 | A silent provider is given up on after 20 seconds instead of 120 without walking the fallback chain, a stream that goes quiet is cut after 30, a timeout test proves both aborts, and a stream that dies mid-answer says so instead of passing for a finished answer; the cloud Worker and page get the same waits and the same cut-off notice, the status log counts which wait fired so the limits can be tuned, a local model gets its own longer allowance, a cut-off answer keeps its notice after a reload, and the cloud Worker reports the same per-attempt waits and running totals on `/api/status` |
 | 2.38.32 | 2026-12-04 | A rewritten git origin is refused, stale fallback notices clear when a chat changes, a torn config recovers from its backup, the cloud budget counts every deployment key and refuses an unconfirmed insert, provider cooldowns are honored exactly, and a release with no notes fails |
 | 2.38.31 | 2026-11-19 | A Node test drives topic detection and the picker against a stub document with injected dice and clock, and the picker rolls the contextual pool once per message instead of twice |
 | 2.38.30 | 2026-11-19 | A browser stage puts a 6k-character assistant reply over a debugging draft, so a tip that describes the draft cannot come from the reply |
@@ -287,17 +287,15 @@ change. The running app reports its version in the header badge and at `GET /api
 
 A provider that accepted the request and then said nothing cost the user 120
 seconds per model in the fallback chain: with two free models a silent upstream
-took 241 seconds to fail. The wait is now three limits instead of one. Response
-headers must arrive within 20 seconds, a stream that has started must not go
-quiet for more than 30, and the 120-second budget covers a round's attempts
-instead of being paid again on each one. A provider that never sends its headers
-ends the chain there, because the next model sits behind the same endpoint; the
-budget stops counting as soon as text streams, so a long answer is never cut
-mid-sentence and a build turn still gets a fresh budget for each round. Each cut
-names the limit that fired — "did not answer within 20 seconds", "stopped
-sending data for 30 seconds", "the models used this turn's 120-second limit
-before one answered" — instead of reporting a stream that was still talking as
-a provider that never answered.
+took 241 seconds to fail. The wait is now two liveness limits instead of one:
+response headers must arrive within 20 seconds, and a stream that has started
+must not go quiet for more than 30. Any byte resets them, so a long answer is
+never cut mid-sentence — and OpenRouter documents the SSE comments it sends
+while a model is queued, which count as bytes here. A provider that never sends
+its headers ends the chain there, because the next model sits behind the same
+endpoint. Each cut names the limit that fired — "did not answer within 20
+seconds", "stopped sending data for 30 seconds" — instead of reporting a stream
+that was still talking as a provider that never answered.
 
 A stream that broke after text arrived used to finish quietly: the turn sent
 `done` and the page showed the fragment as a complete answer. It now ends with
@@ -307,11 +305,11 @@ it.
 
 `test/timeout.mjs` is the regression: a mock provider that never answers, one
 that sends headers and then goes quiet, a provider fronting three silent models
-(to show the chain is not walked), and a chain of fast failures that spends the
-budget — each asserted on its message and its timing. The first case runs
-against the real defaults; the rest shrink the limits through `FIRST_BYTE_MS`,
-`STREAM_IDLE_MS` and `TURN_BUDGET_MS` so the suite takes about 22 seconds
-instead of two minutes.
+(to show the chain is not walked), and a chain of fast failures that ends at the
+attempt cap — each asserted on its message and its timing. The first case runs
+against the real defaults; the rest shrink the limits through `FIRST_BYTE_MS`
+and `STREAM_IDLE_MS` so the suite takes about 22 seconds instead of two
+minutes.
 
 The body of a refused response was read after that attempt's timers had already
 been cleared, so a provider that sent 500 headers and then stalled the body hung
@@ -322,9 +320,8 @@ headers, half a body and then nothing.
 The cloud edition had the same defect in a different shape: every attempt got a
 flat 120 seconds, a started stream body had no idle limit, and a stream that
 broke after text arrived was relayed as a generic `stream_failed`.
-`cloud/worker.mjs` now uses the desktop app's three waits — headers within 20
-seconds, 30 seconds of silence at most once a stream has started, and one
-120-second budget for that request's model attempts — reads a refused
+`cloud/worker.mjs` now uses the desktop app's waits — headers within 20 seconds
+and 30 seconds of silence at most once a stream has started — reads a refused
 response's body under the same idle limit, and ends a broken stream with
 `reason: "cut-off"` and `keepText: true`. The cloud page keeps the text it has
 and puts the notice underneath, as the desktop page does. `cloud/test.mjs`
@@ -334,7 +331,7 @@ browser regression adds the page side of the cut-off.
 
 The 20-second first-byte and 30-second idle limits were chosen, not measured.
 `lib/status.mjs` now keeps a session count of which wait ended an attempt —
-`first-byte`, `idle`, `budget` or `cut-off` — on the log entry itself and as
+`first-byte`, `idle` or `cut-off` — on the log entry itself and as
 cumulative totals that outlive the 60-entry buffer, and `/api/status` reports
 those counts next to the limits they are measured against (`limits.timeouts`).
 The Status tab adds the same line once anything has timed out, and the timeout
@@ -347,9 +344,9 @@ one row per model attempt naming the wait that ended it, plus cumulative counts
 that outlive the 60-row buffer — and `GET /api/status` reports them next to
 `limits.timeouts`, so a count always names the limit it is measured against.
 The log belongs to the isolate, so a cold start begins clean. `cloud/test.mjs`
-drives a silent provider, a stream that goes quiet, a cut-off and a stream that
-outlives the budget through the real fetch handler, then asserts the running
-totals, the per-attempt rows and a finished turn that records `ok` with no wait.
+drives a silent provider, a stream that goes quiet and a cut-off through the real
+fetch handler, then asserts the running totals, the per-attempt rows and a
+finished turn that records `ok` with no wait.
 
 A rate-limited provider's `Retry-After` was trusted as the send gate's length,
 so a reset date weeks away — a monthly quota sends one — parked the composer and
@@ -368,10 +365,23 @@ reach the provider at once; with the cap removed it fails. Both editions print
 that wait with the one `durationText` in `shared/cooling.js` — which also backs
 the cooling countdown — rather than keeping a copy of the day/hour maths each.
 
+Reviewing the waits afterwards removed the third one. The 120-second budget for
+a round's attempts never needed to exist: the attempts are capped, and each one
+is already bounded by the two waits above, so the only thing it could do was end
+a chain with a limit the user never asked for. What the guards do not catch is
+the one silence that is legitimate — a local model. Ollama loads it from disk
+before the first token, which on a cold, large model takes minutes, so the local
+provider now gets `LOCAL_FIRST_BYTE_MS` (5 minutes) and `LOCAL_IDLE_MS` (2
+minutes) while hosted providers keep 20 and 30. That is a provider-level
+allowance, not a per-model guess: no provider publishes a per-model timeout, and
+OpenRouter's keep-alive comments mean a slow first token is not silence anyway.
+`test/timeout.mjs` gained a local case that proves the local number is the one
+used, and `/api/status` publishes both allowances so a tuning pass can see them.
+
 The post-tool nudge — the follow-up request that asks for words after a model
 only called tools — was the one request with no signal at all, so a provider
 that went silent there held the turn open indefinitely. It now runs under its
-own guard with the same three waits, and a nudge that stalls before writing
+own guard with the same waits, and a nudge that stalls before writing
 anything reports the timeout instead of "the model used tools but never wrote an
 answer".
 

@@ -436,7 +436,7 @@ async function main() {
     try {
       const started = Date.now();
       const response = await request(
-        envWith({ FIRST_BYTE_MS: '300', STREAM_IDLE_MS: '1000', TURN_BUDGET_MS: '5000' }),
+        envWith({ FIRST_BYTE_MS: '300', STREAM_IDLE_MS: '1000' }),
         { body: { ...chatBody, stream: true } },
       );
       const ms = Date.now() - started;
@@ -457,7 +457,7 @@ async function main() {
     try {
       const started = Date.now();
       const response = await request(
-        envWith({ FIRST_BYTE_MS: '1000', STREAM_IDLE_MS: '300', TURN_BUDGET_MS: '5000' }),
+        envWith({ FIRST_BYTE_MS: '1000', STREAM_IDLE_MS: '300' }),
         { body: { ...chatBody, stream: true } },
       );
       assert.equal(response.status, 200);
@@ -492,7 +492,7 @@ async function main() {
     try {
       const started = Date.now();
       const response = await request(
-        envWith({ FIRST_BYTE_MS: '1000', STREAM_IDLE_MS: '300', TURN_BUDGET_MS: '5000' }),
+        envWith({ FIRST_BYTE_MS: '1000', STREAM_IDLE_MS: '300' }),
         { body: { ...chatBody, stream: true } },
       );
       assert.equal(response.status, 200);
@@ -518,7 +518,7 @@ async function main() {
     try {
       const started = Date.now();
       const response = await request(
-        envWith({ FIRST_BYTE_MS: '1000', STREAM_IDLE_MS: '300', TURN_BUDGET_MS: '5000' }),
+        envWith({ FIRST_BYTE_MS: '1000', STREAM_IDLE_MS: '300' }),
         { body: chatBody },
       );
       const ms = Date.now() - started;
@@ -533,8 +533,8 @@ async function main() {
     }
   });
 
-  await check('the cloud ships the desktop app\'s three waits', async () => {
-    assert.deepEqual(CLOUD_TIMEOUTS, { firstByteMs: 20_000, idleMs: 30_000, budgetMs: 120_000 });
+  await check('the cloud ships the desktop app\'s two waits', async () => {
+    assert.deepEqual(CLOUD_TIMEOUTS, { firstByteMs: 20_000, idleMs: 30_000 });
   });
 
   await check('an upstream key echo is scrubbed from the chat error', async () => {
@@ -981,17 +981,17 @@ async function main() {
   };
 
   await check('/api/status reports the waits and the limits they are counted against', async () => {
-    const env = envWith({ FIRST_BYTE_MS: '350', STREAM_IDLE_MS: '450', TURN_BUDGET_MS: '550' });
+    const env = envWith({ FIRST_BYTE_MS: '350', STREAM_IDLE_MS: '450' });
     const response = await request(env, { path: '/api/status', method: 'GET', origin: null, ip: null });
     assert.equal(response.status, 200);
     assert.equal(response.headers.get('cache-control'), 'private, no-store');
     const status = await response.json();
     assert.match(status.version, /-cloud$/, 'the status route does not name the cloud build');
     assert.equal(status.edition, 'cloud');
-    assert.deepEqual(status.limits.timeouts, { firstByteMs: 350, idleMs: 450, budgetMs: 550 });
+    assert.deepEqual(status.limits.timeouts, { firstByteMs: 350, idleMs: 450 });
     assert.deepEqual(
       Object.keys(status.summary.timeouts).sort(),
-      ['budget', 'cutOff', 'firstByte', 'idle', 'total'],
+      ['cutOff', 'firstByte', 'idle', 'total'],
       'the running totals lost a wait the desktop counts',
     );
     assert.ok(Array.isArray(status.recent), 'the per-attempt rows are missing');
@@ -999,7 +999,7 @@ async function main() {
   });
 
   await check('each wait that fires is counted per attempt and named on /api/status', async () => {
-    const env = envWith({ FIRST_BYTE_MS: '300', STREAM_IDLE_MS: '300', TURN_BUDGET_MS: '5000' });
+    const env = envWith({ FIRST_BYTE_MS: '300', STREAM_IDLE_MS: '300' });
     const before = await statusOf(env);
     try {
       chatMode = 'stall-before-headers';
@@ -1023,7 +1023,6 @@ async function main() {
     assert.equal(after.summary.timeouts.firstByte, was.firstByte + 1, 'the first-byte wait was not counted');
     assert.equal(after.summary.timeouts.idle, was.idle + 1, 'the idle wait was not counted');
     assert.equal(after.summary.timeouts.cutOff, was.cutOff + 1, 'the cut-off was not counted apart');
-    assert.equal(after.summary.timeouts.budget, was.budget, 'no budget fired, yet one was counted');
     assert.equal(after.summary.timeouts.total, was.total + 3, 'the running total does not add up');
     assert.equal(after.summary.requests, before.summary.requests + 3);
 
@@ -1044,32 +1043,6 @@ async function main() {
       assert.equal(row.model, 'mock/free-one');
       assert.equal(Number.isFinite(row.ms), true, 'an attempt without a latency');
     }
-  });
-
-  await check('a stream that outlives the turn budget is counted as a budget stop', async () => {
-    const env = envWith({ FIRST_BYTE_MS: '2000', STREAM_IDLE_MS: '5000', TURN_BUDGET_MS: '200' });
-    const before = await statusOf(env);
-    chatMode = 'stall-headers';
-    try {
-      const response = await request(env, { body: { ...chatBody, stream: true } });
-      assert.equal(response.status, 200);
-      const frames = (await response.text())
-        .split('\n\n')
-        .filter((block) => block.startsWith('data:'))
-        .map((block) => JSON.parse(block.slice(5).trim()));
-      const error = frames.find((frame) => frame.error);
-      assert.ok(error, 'the stalled stream ended without an error frame');
-      assert.match(error.message, /0\.2-second limit/);
-    } finally {
-      chatMode = 'ok';
-    }
-
-    const after = await statusOf(env);
-    assert.equal(after.summary.timeouts.budget, before.summary.timeouts.budget + 1, 'the budget stop was not counted');
-    assert.equal(after.summary.timeouts.idle, before.summary.timeouts.idle, 'the budget was counted as an idle stall');
-    const row = after.recent.at(-1);
-    assert.equal(row.timeout, 'budget');
-    assert.equal(row.status, 'network');
   });
 
   await check('a finished turn is recorded as ok with no timeout', async () => {

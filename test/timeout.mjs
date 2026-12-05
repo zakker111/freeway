@@ -1,17 +1,18 @@
 #!/usr/bin/env node
-// Proves the three upstream waits really abort, because nothing covered them:
+// Proves the upstream waits really abort, because nothing covered them:
 //
 //   1. no answer at all      -> the first-byte limit fires (real 20s default)
 //   2. three silent models   -> the chain stops at the first one
 //   3. headers, then silence -> the idle limit cuts the stream
 //   4. 500 headers, then a body that never finishes -> that read is bounded too
 //   5. text, then silence    -> reported as a cut-off, not a finished answer
-//   6. a chain of fast errors -> the round budget ends it, once
-//   7. the app still answers afterwards
+//   6. a chain of fast errors -> ends at the attempt cap, with no turn timer
+//   7. a local model         -> gets its own, much longer silence allowance
+//   8. the app still answers afterwards
 //
-// Cases 2 to 7 shrink the waits through the env overrides so they run in about
-// three seconds; case 1 keeps the real defaults and takes ~20s. Run it directly
-// or through `npm run test:timeouts`.
+// Cases 2 to 8 shrink the waits through the env overrides so they run in a few
+// seconds; case 1 keeps the real defaults and takes ~20s. Run it directly or
+// through `npm run test:timeouts`.
 
 import http from 'node:http';
 import fs from 'node:fs';
@@ -161,12 +162,16 @@ async function startApp(upstream, env = {}) {
   return { base, token, stop: () => child.kill('SIGKILL'), logs: () => logs };
 }
 
-async function turn(app, modelId, content = 'hello') {
+async function turn(app, modelId, content = 'hello', provider = null) {
   const started = Date.now();
   const response = await fetch(`${app.base}/api/chat`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-app-token': app.token },
-    body: JSON.stringify({ messages: [{ role: 'user', content }], model: modelId }),
+    body: JSON.stringify({
+      messages: [{ role: 'user', content }],
+      model: modelId,
+      ...(provider ? { provider } : {}),
+    }),
   });
   assert.equal(response.status, 200, 'chat endpoint refused the turn');
   const events = [];
@@ -222,7 +227,7 @@ async function check(name, fn) {
 
 async function main() {
   // 1. The real defaults: a provider that never sends headers is given up on
-  //    at the first-byte limit, not after the 120-second budget.
+  //    at the first-byte limit, not after a turn-wide timer.
   await check('a silent provider fails at the 20-second first-byte limit', async () => {
     const mock = await startMock(['stall/never']);
     const app = await startApp(mock.base);
@@ -242,6 +247,7 @@ async function main() {
       assert.equal(log.summary.timeouts.total, 1);
       assert.equal(log.limits.timeouts.firstByteMs, 20_000, 'the status route hides the limit it counts against');
       assert.equal(log.limits.timeouts.idleMs, 30_000);
+      assert.equal(log.limits.timeouts.localFirstByteMs, 300_000, 'the local allowance is not published');
       assert.equal(log.recent.at(-1).timeout, 'first-byte', 'the attempt row does not say which wait fired');
     } finally {
       app.stop();
@@ -253,7 +259,7 @@ async function main() {
   //    chain, because the next model sits behind the same endpoint.
   await check('a silent provider does not walk the fallback chain', async () => {
     const mock = await startMock(['stall/a', 'stall/b', 'stall/c']);
-    const app = await startApp(mock.base, { FIRST_BYTE_MS: '300', STREAM_IDLE_MS: '300', TURN_BUDGET_MS: '5000' });
+    const app = await startApp(mock.base, { FIRST_BYTE_MS: '300', STREAM_IDLE_MS: '300' });
     try {
       const result = await turn(app, 'stall/a');
       const error = errorOf(result);
@@ -274,7 +280,7 @@ async function main() {
   // 3. Headers arrive and the answer never starts: the idle limit cuts it.
   await check('a stream that goes quiet is cut by the idle limit', async () => {
     const mock = await startMock(['stall/headers', 'stall/never']);
-    const app = await startApp(mock.base, { FIRST_BYTE_MS: '1000', STREAM_IDLE_MS: '300', TURN_BUDGET_MS: '5000' });
+    const app = await startApp(mock.base, { FIRST_BYTE_MS: '1000', STREAM_IDLE_MS: '300' });
     try {
       const result = await turn(app, 'stall/headers');
       const error = errorOf(result);
@@ -293,7 +299,7 @@ async function main() {
   //    idle limit, so a stalled read fails instead of hanging the turn.
   await check('a stalled error body is cut by the idle limit', async () => {
     const mock = await startMock(['fail/body-stall']);
-    const app = await startApp(mock.base, { FIRST_BYTE_MS: '1000', STREAM_IDLE_MS: '300', TURN_BUDGET_MS: '5000' });
+    const app = await startApp(mock.base, { FIRST_BYTE_MS: '1000', STREAM_IDLE_MS: '300' });
     try {
       const result = await turn(app, 'fail/body-stall');
       const error = errorOf(result);
@@ -315,7 +321,7 @@ async function main() {
   //    text it already has.
   await check('a stream that dies mid-answer is reported as cut off', async () => {
     const mock = await startMock(['cut/partial']);
-    const app = await startApp(mock.base, { FIRST_BYTE_MS: '2000', STREAM_IDLE_MS: '300', TURN_BUDGET_MS: '5000' });
+    const app = await startApp(mock.base, { FIRST_BYTE_MS: '2000', STREAM_IDLE_MS: '300' });
     try {
       const result = await turn(app, 'cut/partial');
       assert.equal(result.text, 'half an answer', 'the page never received the text');
@@ -339,33 +345,57 @@ async function main() {
     }
   });
 
-  // 6. A chain of models that fail fast: the sleeps between attempts are the
-  //    only thing that costs time, and the round budget ends that loop.
-  await check('a chain of failing models stops at the round budget', async () => {
+  // 6. A chain of models that fail fast is bounded by the attempt cap alone:
+  //    there is no turn-wide timer that could end the chain early with a wait
+  //    the user never asked for.
+  await check('a chain of failing models ends at the attempt cap, with no turn timer', async () => {
     const mock = await startMock(['fail/1', 'fail/2', 'fail/3', 'fail/4', 'fail/5', 'fail/6']);
-    const app = await startApp(mock.base, { FIRST_BYTE_MS: '1000', STREAM_IDLE_MS: '1000', TURN_BUDGET_MS: '600' });
+    const app = await startApp(mock.base, { FIRST_BYTE_MS: '1000', STREAM_IDLE_MS: '1000' });
     try {
       const result = await turn(app, 'fail/1');
       const error = errorOf(result);
       assert.ok(error, 'the turn ended without an error event');
-      assert.match(error.message, /0\.6-second limit/);
-      assert.ok(
-        result.ms >= 500 && result.ms <= 3000,
-        `the turn took ${result.ms}ms; the budget is 600ms`,
-      );
+      assert.doesNotMatch(error.message, /budget|second limit/, 'a turn timer ended the chain');
+      assert.ok(result.ms <= 5000, `the chain took ${result.ms}ms for three fast failures`);
       const log = await status(app);
-      assert.equal(log.summary.timeouts.budget, 1, 'the budget stop was not counted');
+      assert.equal(log.recent.length, 3, 'the chain did not stop at the three-attempt cap');
+      assert.deepEqual(log.summary.timeouts, { firstByte: 0, idle: 0, cutOff: 0, total: 0 });
     } finally {
       app.stop();
       mock.close();
     }
   });
 
-  // 7. The same app still answers after all that: the guards clean up.
+  // 7. A local model is loaded from disk before its first token, so the short
+  //    hosted wait is wrong for it; its own allowance must be the one used.
+  await check('a local model gets its own first-byte allowance', async () => {
+    const mock = await startMock(['stall/never']);
+    const app = await startApp(mock.base, {
+      OLLAMA_BASE_URL: mock.base,
+      FIRST_BYTE_MS: '200',
+      LOCAL_FIRST_BYTE_MS: '900',
+      STREAM_IDLE_MS: '300',
+    });
+    try {
+      const result = await turn(app, 'stall/never', 'hello', 'ollama');
+      const error = errorOf(result);
+      assert.ok(error, 'the turn ended without an error event');
+      assert.match(error.message, /did not answer within 0\.9 seconds/, 'the hosted limit was used for a local model');
+      assert.ok(
+        result.ms >= 700 && result.ms <= 3000,
+        `the local wait fired at ${result.ms}ms, expected about 900ms`,
+      );
+    } finally {
+      app.stop();
+      mock.close();
+    }
+  });
+
+  // 8. The same app still answers after all that: the guards clean up.
   await check('the app still answers after a stalled turn', async () => {
     // One model only, so the stalled turn has nowhere to fall back to.
     const mock = await startMock(['one/model']);
-    const app = await startApp(mock.base, { FIRST_BYTE_MS: '300', STREAM_IDLE_MS: '300', TURN_BUDGET_MS: '5000' });
+    const app = await startApp(mock.base, { FIRST_BYTE_MS: '300', STREAM_IDLE_MS: '300' });
     try {
       const stalled = await turn(app, 'one/model');
       assert.ok(errorOf(stalled), 'the first turn should have failed');

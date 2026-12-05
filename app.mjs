@@ -258,20 +258,28 @@ const MAX_BUILD_MS = 15 * 60 * 1000;
 // A screenshot is an escalation after the text check, not a per-edit ritual.
 const MAX_SCREENSHOTS = 2;
 const CATALOG_TTL_MS = 60 * 60 * 1000;
-// One turn gets one time budget, however many models the fallback chain
-// tries: a silent provider used to cost the user its own 120 seconds on every
-// hop. A model that has not produced response headers within FIRST_BYTE_MS is
-// treated as dead and the chain moves on; one that goes quiet for
-// STREAM_IDLE_MS mid-answer is cut off instead of waited out. The plain env
-// overrides exist so the timeout test can prove both aborts in about a second
-// rather than two minutes.
+// The waits below are liveness guards, not limits on how long an answer may
+// take: they fire only when no byte arrives at all. Headers get FIRST_BYTE_MS;
+// once a stream starts, every chunk resets the idle wait, so a long answer is
+// never cut. OpenRouter documents SSE keep-alive comments while a model is
+// queued, so a slow first token is not silence there either.
+// A local model is the one legitimate silence: Ollama loads it from disk before
+// the first token, which on a cold, large model can take minutes. Hosted
+// providers get the short waits; the local provider gets its own.
+// The env overrides exist so the timeout test can prove each abort in about a
+// second rather than minutes.
 const envMs = (name, fallback) => {
   const value = Number(process.env[name]);
   return Number.isFinite(value) && value > 0 ? Math.floor(value) : fallback;
 };
-const TURN_BUDGET_MS = envMs('TURN_BUDGET_MS', 120_000);
 const FIRST_BYTE_MS = envMs('FIRST_BYTE_MS', 20_000);
 const STREAM_IDLE_MS = envMs('STREAM_IDLE_MS', 30_000);
+const LOCAL_FIRST_BYTE_MS = envMs('LOCAL_FIRST_BYTE_MS', 5 * 60_000);
+const LOCAL_IDLE_MS = envMs('LOCAL_IDLE_MS', 2 * 60_000);
+const guardLimits = (provider) =>
+  provider?.local
+    ? { firstByteMs: LOCAL_FIRST_BYTE_MS, idleMs: LOCAL_IDLE_MS }
+    : { firstByteMs: FIRST_BYTE_MS, idleMs: STREAM_IDLE_MS };
 
 const configuredMaxTokens = Number(process.env.MAX_OUTPUT_TOKENS);
 const DEFAULT_MAX_TOKENS =
@@ -1363,10 +1371,10 @@ const stallOf = (error) =>
 
 // One guard per attempt. It owns that attempt's abort controller, so a stall
 // cuts the fetch and its body without touching the turn's own cancel signal:
-// the response headers are timed from here, `arm` times the body, `chunk` is
-// called on every stream chunk, and the budget ends the chain once the turn's
-// time is gone.
-function stallGuard(outer, budgetMs) {
+// the response headers are timed from here, `arm` times the body, and every
+// stream chunk pushes the body wait back. Nothing caps the total: the number of
+// attempts is capped, and each one is bounded by these two waits.
+function stallGuard(outer, limits) {
   const controller = new AbortController();
   const relay = () => controller.abort(outer.reason ?? new Error('aborted'));
   if (outer.aborted) relay();
@@ -1376,20 +1384,14 @@ function stallGuard(outer, budgetMs) {
     clearTimeout(timer);
     timer = setTimeout(() => controller.abort(new UpstreamStall(kind)), ms);
   };
-  // The budget is paid once per round; a chunk ends it for good, because a long
-  // answer is not a dead provider.
-  const budgetTimer = setTimeout(() => controller.abort(new UpstreamStall('budget')), budgetMs);
-  watch('first-byte', FIRST_BYTE_MS);
+  watch('first-byte', limits.firstByteMs);
   return {
     signal: controller.signal,
-    arm: () => watch('idle', STREAM_IDLE_MS),
-    chunk: () => {
-      clearTimeout(budgetTimer);
-      watch('idle', STREAM_IDLE_MS);
-    },
+    limits,
+    arm: () => watch('idle', limits.idleMs),
+    chunk: () => watch('idle', limits.idleMs),
     close: () => {
       clearTimeout(timer);
-      clearTimeout(budgetTimer);
       outer.removeEventListener('abort', relay);
     },
   };
@@ -1398,19 +1400,18 @@ function stallGuard(outer, budgetMs) {
 // Each wait names itself, so a silence reads as what happened rather than as
 // one generic network error. Null when nothing timed out, so the caller can
 // fall back to the error's own message.
-function stallMessage(kind) {
-  if (kind === 'first-byte') return `The provider did not answer within ${secs(FIRST_BYTE_MS)} seconds.`;
-  if (kind === 'idle') return `The provider stopped sending data for ${secs(STREAM_IDLE_MS)} seconds.`;
-  if (kind === 'budget') return `The models used this turn's ${secs(TURN_BUDGET_MS)}-second limit before one answered.`;
+function stallMessage(kind, limits = { firstByteMs: FIRST_BYTE_MS, idleMs: STREAM_IDLE_MS }) {
+  if (kind === 'first-byte') return `The provider did not answer within ${secs(limits.firstByteMs)} seconds.`;
+  if (kind === 'idle') return `The provider stopped sending data for ${secs(limits.idleMs)} seconds.`;
   return null;
 }
 
 // A broken stream that already delivered text is not an empty failure: the
 // partial answer stays on screen, and the page says it was cut off rather
 // than presenting a fragment as a finished reply.
-function cutOffMessage(kind) {
+function cutOffMessage(kind, limits = { idleMs: STREAM_IDLE_MS }) {
   return kind === 'idle'
-    ? `The provider stopped responding mid-answer (${secs(STREAM_IDLE_MS)} seconds of silence), so this reply is cut off.`
+    ? `The provider stopped responding mid-answer (${secs(limits.idleMs)} seconds of silence), so this reply is cut off.`
     : 'The provider stopped responding mid-answer, so this reply is cut off.';
 }
 
@@ -1833,12 +1834,6 @@ async function handleChat(req, res) {
       sendBuildProgress('limit');
       break;
     }
-    // One budget per answered round: every fallback model of this round
-    // shares it, and a round that starts after tools ran gets a fresh one.
-    // The budget stops counting once text is streaming, because a long
-    // answer is not a dead provider.
-    const roundStartedAt = Date.now();
-    const budgetLeftMs = () => TURN_BUDGET_MS - (Date.now() - roundStartedAt);
     let roundText = '';
     let roundModel = null;
     let roundUsage = null;
@@ -1876,26 +1871,9 @@ async function handleChat(req, res) {
       if (typeof settings.temperature === 'number') payload.temperature = settings.temperature;
 
       const attemptStarted = Date.now();
-      const budgetLeft = budgetLeftMs();
-      if (budgetLeft <= 0) {
-        // The chain has spent the turn's time; another hop would only add a
-        // wait the user has already paid for.
-        failed = { reason: 'network', message: stallMessage('budget') };
-        // The budget ended this turn before another attempt could start, which
-        // is still the limit firing and worth counting.
-        statusLog.record({
-          model: step.model,
-          provider: step.provider.id,
-          status: 'network',
-          ms: Date.now() - roundStartedAt,
-          attempt: attempt + 1,
-          timeout: 'budget',
-        });
-        break;
-      }
       let upstream;
       let rejectedBody = null;
-      const guard = stallGuard(controller.signal, budgetLeft);
+      const guard = stallGuard(controller.signal, guardLimits(step.provider));
       try {
         upstream = await post(step, payload, guard.signal);
         guard.arm();
@@ -1938,7 +1916,10 @@ async function handleChat(req, res) {
         // A stall is the endpoint, not the model: another model behind the same
         // provider would wait out the same silence.
         const stall = stallOf(error)?.kind ?? null;
-        failed = { reason: 'network', message: stallMessage(stall) ?? String(error?.message ?? error) };
+        failed = {
+          reason: 'network',
+          message: stallMessage(stall, guard.limits) ?? String(error?.message ?? error),
+        };
         statusLog.record({
           model: step.model,
           provider: step.provider.id,
@@ -1973,8 +1954,11 @@ async function handleChat(req, res) {
             // Text that already reached the page makes this a cut-off answer,
             // not a provider that never answered at all.
             failed = local.text.trim()
-              ? { reason: 'cut-off', message: cutOffMessage(stall) }
-              : { reason: 'stream', message: stallMessage(stall) ?? String(error?.message ?? error) };
+              ? { reason: 'cut-off', message: cutOffMessage(stall, guard.limits) }
+              : {
+                  reason: 'stream',
+                  message: stallMessage(stall, guard.limits) ?? String(error?.message ?? error),
+                };
           }
         } finally {
           guard.close();
@@ -2331,7 +2315,7 @@ async function handleChat(req, res) {
     // A request of its own, so it gets its own waits: the round loop has
     // finished, and without a guard a silent provider here would hold the turn
     // open for good.
-    const nudgeGuard = stallGuard(controller.signal, TURN_BUDGET_MS);
+    const nudgeGuard = stallGuard(controller.signal, guardLimits(provider));
     try {
       const upstream = await post(
         { provider, key },
@@ -2365,8 +2349,8 @@ async function handleChat(req, res) {
           timeout = stall ? (local.text.trim() ? 'cut-off' : stall) : null;
           if (stall) {
             nudgeFailure = local.text.trim()
-              ? { reason: 'cut-off', message: cutOffMessage(stall) }
-              : { reason: 'stream', message: stallMessage(stall) };
+              ? { reason: 'cut-off', message: cutOffMessage(stall, nudgeGuard.limits) }
+              : { reason: 'stream', message: stallMessage(stall, nudgeGuard.limits) };
           }
         }
         if (local.text.trim()) {
@@ -2397,7 +2381,7 @@ async function handleChat(req, res) {
       // A stall before the nudge's headers is still the limit firing; anything
       // else leaves the earlier rounds' decision alone.
       const stall = stallOf(error)?.kind ?? null;
-      if (stall) lastFailure = { reason: 'stream', message: stallMessage(stall) };
+      if (stall) lastFailure = { reason: 'stream', message: stallMessage(stall, nudgeGuard.limits) };
     } finally {
       nudgeGuard.close();
     }
@@ -2920,7 +2904,12 @@ async function route(req, res) {
         buildMs: MAX_BUILD_MS,
         repairAttempts: REPAIR_MAX_ATTEMPTS,
         // The waits the timeout counts above are measured against.
-        timeouts: { firstByteMs: FIRST_BYTE_MS, idleMs: STREAM_IDLE_MS, budgetMs: TURN_BUDGET_MS },
+        timeouts: {
+          firstByteMs: FIRST_BYTE_MS,
+          idleMs: STREAM_IDLE_MS,
+          localFirstByteMs: LOCAL_FIRST_BYTE_MS,
+          localIdleMs: LOCAL_IDLE_MS,
+        },
         processes: processLimits.MAX_PROCESSES,
         processLogBytes: processLimits.MAX_LOG_BYTES,
       },
