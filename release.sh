@@ -96,8 +96,9 @@ cd ..
 mkdir -p dist
 rm -f "dist/Freeway-$VERSION.zip"
 zip -r -q "dist/Freeway-$VERSION.zip" "$SRC_NAME" \
-  -x "$SRC_NAME/cloud/*" "$SRC_NAME/node_modules/*" "$SRC_NAME/dist/*" "$SRC_NAME/.git/*" '*/.DS_Store' \
-     "$SRC_NAME/.env*" "$SRC_NAME/config.json" "$SRC_NAME/threads.json" "$SRC_NAME/secrets.json" \
+  -x "$SRC_NAME/cloud/*" "$SRC_NAME/node_modules/*" "$SRC_NAME/dist/*" "$SRC_NAME/.git/*" \
+     "$SRC_NAME/chrome/*" '*/.DS_Store' "$SRC_NAME/.env*" "$SRC_NAME/config.json" \
+     "$SRC_NAME/threads.json" "$SRC_NAME/secrets.json" \
      "$SRC_NAME/*.tmp" "$SRC_NAME/.tmp/*" "$SRC_NAME/*.log"
 ls -l "dist/Freeway-$VERSION.zip"
 
