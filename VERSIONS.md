@@ -341,6 +341,13 @@ The Status tab adds the same line once anything has timed out, and the timeout
 suite asserts the counts after each kind of failure, so a tuning pass starts
 from what providers actually did.
 
+The post-tool nudge — the follow-up request that asks for words after a model
+only called tools — was the one request with no signal at all, so a provider
+that went silent there held the turn open indefinitely. It now runs under its
+own guard with the same three waits, and a nudge that stalls before writing
+anything reports the timeout instead of "the model used tools but never wrote an
+answer".
+
 ## 2.38.32 — 2026-12-04
 
 A checkout could push somewhere other than the repository it names. The child

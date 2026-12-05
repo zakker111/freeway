@@ -1344,14 +1344,16 @@ const secs = (ms) => String(Math.round(ms / 100) / 10);
 // Why an attempt was cut off, kept as a value rather than an engine string so
 // the page can be told which of the three waits actually ran out.
 class UpstreamStall extends Error {
-  constructor(kind, ms) {
+  constructor(kind) {
     super(`upstream ${kind} timeout`);
     this.name = 'UpstreamStall';
     this.kind = kind;
-    this.ms = ms;
   }
 }
 
+// A fetch and a body read surface an aborted request differently — the reason
+// arrives directly or as the cause — so both are unwrapped and no engine string
+// is trusted.
 const stallOf = (error) =>
   error instanceof UpstreamStall
     ? error
@@ -1360,61 +1362,56 @@ const stallOf = (error) =>
       : null;
 
 // One guard per attempt. It owns that attempt's abort controller, so a stall
-// can cut the fetch (and its body read) without touching the turn's own cancel
-// signal: `waiting` times the response headers, `arm` is re-armed on every
-// chunk, and the budget timer ends the chain once the turn's time is gone.
+// cuts the fetch and its body without touching the turn's own cancel signal:
+// the response headers are timed from here, `arm` times the body, `chunk` is
+// called on every stream chunk, and the budget ends the chain once the turn's
+// time is gone.
 function stallGuard(outer, budgetMs) {
   const controller = new AbortController();
   const relay = () => controller.abort(outer.reason ?? new Error('aborted'));
   if (outer.aborted) relay();
   else outer.addEventListener('abort', relay, { once: true });
-  let stallTimer = null;
-  const budgetTimer = setTimeout(
-    () => controller.abort(new UpstreamStall('budget', TURN_BUDGET_MS)),
-    Math.max(1, budgetMs),
-  );
+  let timer = null;
   const watch = (kind, ms) => {
-    clearTimeout(stallTimer);
-    stallTimer = setTimeout(() => controller.abort(new UpstreamStall(kind, ms)), Math.max(1, ms));
+    clearTimeout(timer);
+    timer = setTimeout(() => controller.abort(new UpstreamStall(kind)), ms);
   };
+  // The budget is paid once per round; a chunk ends it for good, because a long
+  // answer is not a dead provider.
+  const budgetTimer = setTimeout(() => controller.abort(new UpstreamStall('budget')), budgetMs);
+  watch('first-byte', FIRST_BYTE_MS);
   return {
     signal: controller.signal,
-    waiting: () => watch('first-byte', Math.min(FIRST_BYTE_MS, Math.max(1, budgetMs))),
     arm: () => watch('idle', STREAM_IDLE_MS),
-    // The first chunk proves the provider is answering, so the budget stops
-    // guarding this round from then on.
     chunk: () => {
       clearTimeout(budgetTimer);
       watch('idle', STREAM_IDLE_MS);
     },
     close: () => {
-      clearTimeout(stallTimer);
+      clearTimeout(timer);
       clearTimeout(budgetTimer);
       outer.removeEventListener('abort', relay);
     },
   };
 }
 
+// Each wait names itself, so a silence reads as what happened rather than as
+// one generic network error. Null when nothing timed out, so the caller can
+// fall back to the error's own message.
+function stallMessage(kind) {
+  if (kind === 'first-byte') return `The provider did not answer within ${secs(FIRST_BYTE_MS)} seconds.`;
+  if (kind === 'idle') return `The provider stopped sending data for ${secs(STREAM_IDLE_MS)} seconds.`;
+  if (kind === 'budget') return `The models used this turn's ${secs(TURN_BUDGET_MS)}-second limit before one answered.`;
+  return null;
+}
+
 // A broken stream that already delivered text is not an empty failure: the
 // partial answer stays on screen, and the page says it was cut off rather
 // than presenting a fragment as a finished reply.
-function cutOffMessage(error) {
-  return stallOf(error)?.kind === 'idle'
+function cutOffMessage(kind) {
+  return kind === 'idle'
     ? `The provider stopped responding mid-answer (${secs(STREAM_IDLE_MS)} seconds of silence), so this reply is cut off.`
     : 'The provider stopped responding mid-answer, so this reply is cut off.';
-}
-
-// A provider that stalls before its headers, one that stalls mid-stream and a
-// turn that has spent its budget must each read as what happened rather than
-// as one generic network error.
-function providerFailureMessage(error) {
-  const stall = stallOf(error);
-  if (stall?.kind === 'idle') return `The provider stopped sending data for ${secs(STREAM_IDLE_MS)} seconds.`;
-  if (stall?.kind === 'budget') return `The models used this turn's ${secs(TURN_BUDGET_MS)}-second limit before one answered.`;
-  if (stall || error?.name === 'TimeoutError') {
-    return `The provider did not answer within ${secs(FIRST_BYTE_MS)} seconds.`;
-  }
-  return String(error?.message ?? error);
 }
 
 async function forwardStream(upstream, res, state, onProgress) {
@@ -1883,11 +1880,7 @@ async function handleChat(req, res) {
       if (budgetLeft <= 0) {
         // The chain has spent the turn's time; another hop would only add a
         // wait the user has already paid for.
-        failed = {
-          retry: false,
-          reason: 'network',
-          message: providerFailureMessage(new UpstreamStall('budget', TURN_BUDGET_MS)),
-        };
+        failed = { reason: 'network', message: stallMessage('budget') };
         // The budget ended this turn before another attempt could start, which
         // is still the limit firing and worth counting.
         statusLog.record({
@@ -1903,7 +1896,6 @@ async function handleChat(req, res) {
       let upstream;
       let rejectedBody = null;
       const guard = stallGuard(controller.signal, budgetLeft);
-      guard.waiting();
       try {
         upstream = await post(step, payload, guard.signal);
         guard.arm();
@@ -1931,11 +1923,10 @@ async function handleChat(req, res) {
         }
         // A refused response still has a body worth reading, and that read can
         // stall too: a provider may send 500 headers and then stop mid-body.
-        // The guard is still armed, so this read is bounded the way the stream
-        // read is; a stall here reaches the catch below and ends the chain,
-        // while any other read error still leaves the status to classify.
+        // The idle timer armed after the headers covers it, so a stall reaches
+        // the catch below and ends the chain, while any other read error still
+        // leaves the status to classify.
         if (!upstream.ok && rejectedBody === null) {
-          guard.arm();
           rejectedBody = await upstream.text().catch((error) => {
             if (stallOf(error) || controller.signal.aborted) throw error;
             return '';
@@ -1944,14 +1935,10 @@ async function handleChat(req, res) {
       } catch (error) {
         guard.close();
         if (controller.signal.aborted) break;
-        const stall = stallOf(error);
-        failed = {
-          // A stall is the endpoint, not the model: another model behind the
-          // same provider would wait out the same silence.
-          retry: !stall,
-          reason: 'network',
-          message: providerFailureMessage(error),
-        };
+        // A stall is the endpoint, not the model: another model behind the same
+        // provider would wait out the same silence.
+        const stall = stallOf(error)?.kind ?? null;
+        failed = { reason: 'network', message: stallMessage(stall) ?? String(error?.message ?? error) };
         statusLog.record({
           model: step.model,
           provider: step.provider.id,
@@ -1959,7 +1946,7 @@ async function handleChat(req, res) {
           ms: Date.now() - attemptStarted,
           attempt: attempt + 1,
           // Which wait ended the attempt, for tuning the limits from real traffic.
-          timeout: stall?.kind ?? null,
+          timeout: stall,
         });
         if (stall) break;
         if (next) {
@@ -1974,21 +1961,20 @@ async function handleChat(req, res) {
         let streamFailed = false;
         // Which wait ended the stream, when one did.
         let streamTimeout = null;
-        guard.arm();
         try {
           await forwardStream(upstream, res, local, guard.chunk);
         } catch (error) {
           if (!controller.signal.aborted) {
             streamFailed = true;
-            const stall = stallOf(error);
+            const stall = stallOf(error)?.kind ?? null;
             // A cut-off is its own count: only the idle limit can fire after
             // text has reached the page.
-            streamTimeout = stall ? (local.text.trim() ? 'cut-off' : stall.kind) : null;
+            streamTimeout = stall ? (local.text.trim() ? 'cut-off' : stall) : null;
             // Text that already reached the page makes this a cut-off answer,
             // not a provider that never answered at all.
             failed = local.text.trim()
-              ? { retry: false, reason: 'cut-off', message: cutOffMessage(error) }
-              : { retry: false, reason: 'stream', message: providerFailureMessage(error) };
+              ? { reason: 'cut-off', message: cutOffMessage(stall) }
+              : { reason: 'stream', message: stallMessage(stall) ?? String(error?.message ?? error) };
           }
         } finally {
           guard.close();
@@ -2342,26 +2328,47 @@ async function handleChat(req, res) {
   // attached, so the model has nothing to do but answer in words.
   if (!controller.signal.aborted && !budgetStopped && accumulated.trim().length === 0 && sawTools) {
     const nudgeStarted = Date.now();
+    // A request of its own, so it gets its own waits: the round loop has
+    // finished, and without a guard a silent provider here would hold the turn
+    // open for good.
+    const nudgeGuard = stallGuard(controller.signal, TURN_BUDGET_MS);
     try {
-      const upstream = await post({ provider, key }, {
-        model: answeredModel ?? chain[0],
-        messages: [
-          ...conversation,
-          {
-            role: 'system',
-            content:
-              'You already ran the tools above. Answer the user now in plain text, using what the tools returned. Do not call any more tools.',
-          },
-        ],
-        stream: true,
-        max_tokens: settings.maxTokens,
-        // `usage` is an OpenRouter extension; Groq and Gemini reject it, which
-        // made the post-tool answer silently disappear on those providers.
-        ...(provider.id === 'openrouter' ? { usage: { include: true } } : {}),
-      });
+      const upstream = await post(
+        { provider, key },
+        {
+          model: answeredModel ?? chain[0],
+          messages: [
+            ...conversation,
+            {
+              role: 'system',
+              content:
+                'You already ran the tools above. Answer the user now in plain text, using what the tools returned. Do not call any more tools.',
+            },
+          ],
+          stream: true,
+          max_tokens: settings.maxTokens,
+          // `usage` is an OpenRouter extension; Groq and Gemini reject it, which
+          // made the post-tool answer silently disappear on those providers.
+          ...(provider.id === 'openrouter' ? { usage: { include: true } } : {}),
+        },
+        nudgeGuard.signal,
+      );
+      nudgeGuard.arm();
       if (upstream.ok) {
         const local = { text: '', model: null, usage: null, error: null, toolCalls: [] };
-        await forwardStream(upstream, res, local);
+        let timeout = null;
+        let nudgeFailure = null;
+        try {
+          await forwardStream(upstream, res, local, nudgeGuard.chunk);
+        } catch (error) {
+          const stall = stallOf(error)?.kind ?? null;
+          timeout = stall ? (local.text.trim() ? 'cut-off' : stall) : null;
+          if (stall) {
+            nudgeFailure = local.text.trim()
+              ? { reason: 'cut-off', message: cutOffMessage(stall) }
+              : { reason: 'stream', message: stallMessage(stall) };
+          }
+        }
         if (local.text.trim()) {
           accumulated = local.text;
           if (local.model) answeredModel = local.model;
@@ -2369,9 +2376,10 @@ async function handleChat(req, res) {
           statusLog.record({
             model: local.model ?? chain[0],
             provider: provider.id,
-            status: 'ok',
+            status: nudgeFailure ? 'stream' : 'ok',
             ms: Date.now() - nudgeStarted,
             attempt: 1,
+            timeout,
           });
         } else {
           statusLog.record({
@@ -2380,11 +2388,18 @@ async function handleChat(req, res) {
             status: 'stream',
             ms: Date.now() - nudgeStarted,
             attempt: 1,
+            timeout,
           });
         }
+        if (nudgeFailure) lastFailure = nudgeFailure;
       }
-    } catch {
-      /* the earlier rounds still decide the outcome */
+    } catch (error) {
+      // A stall before the nudge's headers is still the limit firing; anything
+      // else leaves the earlier rounds' decision alone.
+      const stall = stallOf(error)?.kind ?? null;
+      if (stall) lastFailure = { reason: 'stream', message: stallMessage(stall) };
+    } finally {
+      nudgeGuard.close();
     }
   }
 
