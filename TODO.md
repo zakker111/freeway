@@ -27,9 +27,6 @@ releases and commit log; this file tracks what is still open.
   below or beside the control, clamps it to the viewport and caps it with internal scrolling
   in short windows. The browser gate also runs the tour at 390×844, 844×390 and 320×480.
 - **v2.38.33** is the release at this tag; **v2.38.10** was the last one published.
-- Both hosted builds answer **2.38.33-cloud**, but they were deployed before the
-  branch-redraw fix: redeploying preview and production is what makes the hosted
-  pages match the tag bit for bit. Drop this line once that is done.
 - The cloud Worker keeps chats in browser `localStorage`, workspace files in IndexedDB,
   and provider/GitHub keys in `sessionStorage`.
 - The shared-key path enforces a per-visitor daily budget in D1 and a short-window
