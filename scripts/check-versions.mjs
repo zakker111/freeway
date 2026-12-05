@@ -118,6 +118,9 @@ if (lock) {
 
 // The changelog table is the human-facing index of every release; a version
 // without its row is a release nobody can find.
+// Rows at or above SECTION_FLOOR also need their own `## <version>` section.
+const SECTION_FLOOR = '2.38.0';
+
 const versions = readText('VERSIONS.md');
 if (versions !== null) {
   const escaped = version.replace(/\./g, '\\.');
@@ -144,6 +147,41 @@ if (versions !== null) {
     } else {
       fail('VERSIONS.md', `notes under the ${version} section`, 'the section body is empty');
     }
+  }
+
+  // The table is an index, so every row must lead somewhere. 2.38.0-2.38.4
+  // shipped rows whose detail sat inside a neighbour's section, which reads as a
+  // gap to anyone comparing the two halves of this file. Rows below the floor
+  // predate the rule and stay as they are: 2.35.31-2.37.5 were summarized by the
+  // release that carried them, and 1.53.1-1.58.0 folded into 1.52.0's section.
+  const ROW = /^\|\s*(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\s*\|/;
+  const HEAD = /^##\s+(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\b/;
+  const triples = (value) => value.split('-')[0].split('.').map(Number);
+  const atOrAbove = (value) => {
+    const [aMajor, aMinor, aPatch] = triples(value);
+    const [bMajor, bMinor, bPatch] = triples(SECTION_FLOOR);
+    if (aMajor !== bMajor) return aMajor > bMajor;
+    if (aMinor !== bMinor) return aMinor > bMinor;
+    return aPatch >= bPatch;
+  };
+  const rows = [];
+  const headings = new Set();
+  for (const line of lines) {
+    const row = ROW.exec(line);
+    if (row) rows.push(row[1]);
+    const head = HEAD.exec(line);
+    if (head) headings.add(head[1]);
+  }
+  const required = rows.filter(atOrAbove);
+  const withoutSection = required.filter((row) => !headings.has(row));
+  if (withoutSection.length === 0) {
+    pass(`VERSIONS.md gives each of its ${required.length} rows from ${SECTION_FLOOR} a section`);
+  } else {
+    fail(
+      'VERSIONS.md',
+      `a section for each of the ${required.length} rows from ${SECTION_FLOOR} on`,
+      `${withoutSection.length} row(s) with none: ${withoutSection.join(', ')}`,
+    );
   }
 }
 
