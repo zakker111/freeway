@@ -5,7 +5,7 @@ change. The running app reports its version in the header badge and at `GET /api
 
 | Version | Date | Summary |
 |---|---|---|
-| 2.38.32 | 2026-12-03 | A rewritten git origin is refused, stale fallback notices clear when a chat changes, a torn config recovers from its backup, the cloud budget counts every deployment key and refuses an unconfirmed insert, provider cooldowns are honored exactly, and a release with no notes fails |
+| 2.38.32 | 2026-12-04 | A rewritten git origin is refused, stale fallback notices clear when a chat changes, a torn config recovers from its backup, the cloud budget counts every deployment key and refuses an unconfirmed insert, provider cooldowns are honored exactly, and a release with no notes fails |
 | 2.38.31 | 2026-11-19 | A Node test drives topic detection and the picker against a stub document with injected dice and clock, and the picker rolls the contextual pool once per message instead of twice |
 | 2.38.30 | 2026-11-19 | A browser stage puts a 6k-character assistant reply over a debugging draft, so a tip that describes the draft cannot come from the reply |
 | 2.38.29 | 2026-11-19 | Chatty suggests free models the picker really lists instead of Claude Sonnet and GPT-4o, treats gpt-oss as its own family, and reads the composer draft even after a long reply |
@@ -282,7 +282,7 @@ change. The running app reports its version in the header badge and at `GET /api
 | 1.8.0 | 2026-11-03 | Survives a restart, recovers cut-off answers, refuses stale saves |
 | 1.7.0 | 2026-11-03 | 256 KB chat body cap, strict CSP, secret redaction |
 
-## 2.38.32 — 2026-12-03
+## 2.38.32 — 2026-12-04
 
 A checkout could push somewhere other than the repository it names. The child
 git gets no global or system config, but a clone's own `.git/config` is still

@@ -10,8 +10,7 @@ releases and commit log; this file tracks what is still open.
 
 ## Current state
 
-- Desktop and cloud source are **2.35.39**, and both cloud environments serve
-  **2.35.39-cloud** from the same build.
+- Desktop and cloud source are **2.38.32**; the cloud Worker reports **2.38.32-cloud**.
 - Chatty ships in both browser pages behind a Settings switch. Her first-run spotlight tour,
   Cat school (eight three-step lessons), a Settings action with an in-panel guide, tips,
   jokes, pounce, an occasional yarn-ball game with an edge peek, close cooldown, single soft
@@ -27,9 +26,7 @@ releases and commit log; this file tracks what is still open.
   tip before moving, scrolls rendered off-screen stops into view, places the bubble above,
   below or beside the control, clamps it to the viewport and caps it with internal scrolling
   in short windows. The browser gate also runs the tour at 390×844, 844×390 and 320×480.
-- The latest published GitHub release is **v2.35.30**; it carries the source ZIP,
-  Windows ZIP and `SHA256SUMS`. `main` is nine patches ahead of it, so those binaries
-  are out of date: cutting the **v2.35.39** release is the open step.
+- **v2.38.32** is the release at this tag; **v2.38.10** was the last one published.
 - The cloud Worker keeps chats in browser `localStorage`, workspace files in IndexedDB,
   and provider/GitHub keys in `sessionStorage`.
 - The shared-key path enforces a per-visitor daily budget in D1 and a short-window
