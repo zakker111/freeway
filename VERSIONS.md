@@ -383,10 +383,12 @@ cold 7B CPU load. The measurement also exposed a second, lower ceiling: Ollama
 only writes the HTTP response headers after prompt evaluation finishes (probed
 directly: headers at 239.9s for a ~1050-token prompt), and Node's built-in fetch
 aborts a request that waits 300s for headers, so the app-level guard cannot
-alone rescue a cold 7B turn — it still ends at ~300s with `fetch failed`. The
-practical fixes are to shrink the local prompt (the 2050 tokens are almost all
-tool schemas; tools off cuts evaluation to a few seconds) or to move the local
-request off Node's fetch. That is a
+alone rescue a cold 7B turn — it still ends at ~300s with `fetch failed`. The fix
+is the prompt: a local Build turn no longer advertises the 57 tool schemas that
+made up nearly all of the 2050-token prompt, so prompt evaluation drops from
+~280s to a few seconds and a cold 7B turn answers in roughly the model-load
+time. Plan keeps its small read-only tool set and remote
+providers are unchanged. That is a
 provider-level allowance, not a per-model guess: no provider publishes a
 per-model timeout, and OpenRouter's keep-alive comments mean a slow first token
 is not silence anyway. `test/timeout.mjs` gained two local cases: one that

@@ -268,10 +268,11 @@ const CATALOG_TTL_MS = 60 * 60 * 1000;
 // first token, which on a cold 7B model over CPU takes about five minutes by
 // itself (a measured 2050-token prompt at ~7.4 tokens/s, plus ~20s to load).
 // Five minutes cut a real 7B turn off at exactly 300s, so the local first-byte
-// allowance is ten minutes. Note that Node's fetch also aborts a request that
-// waits 300s for headers, so this guard alone cannot rescue a cold 7B turn; it
-// needs the local prompt shrunk or a request path off Node's fetch. The idle
-// wait is not extended with it: load plus prompt eval is the only wait that long.
+// allowance is ten minutes. Node's fetch also aborts a request that waits 300s
+// for headers, so the fix that makes a cold 7B turn complete is the prompt: a
+// local Build turn no longer advertises the ~2000-token tool schema, which
+// drops prompt evaluation from ~280s to a few seconds. The idle wait is not
+// extended with it: load plus prompt eval is the only wait that long.
 // The env overrides exist so the timeout test can prove each abort in about a
 // second rather than minutes.
 const envMs = (name, fallback) => {
@@ -1620,7 +1621,12 @@ async function handleChat(req, res) {
     // the general tool switch is off. Every one reads or describes; Build still
     // honours the switch.
     tools = TOOL_DEFINITIONS.filter((tool) => PLAN_TOOL_NAMES.has(tool.function.name));
-  } else if (settings.tools && toolsSupported) {
+  } else if (settings.tools && toolsSupported && !provider.local) {
+    // A local model on CPU evaluates the whole prompt before its first token.
+    // The 57-tool schema is ~2000 tokens, which is ~280s of prompt evaluation
+    // on a cold 7B and pushed the turn past Node's 300s fetch-header ceiling.
+    // Local Build turns therefore answer without tools; Plan keeps its small
+    // read-only set below. Remote providers are unaffected.
     tools = TOOL_DEFINITIONS;
   }
   // Reading other chats is its own opt-in, in Plan and Build alike: without the
