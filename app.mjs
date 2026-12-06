@@ -13,7 +13,7 @@ import { gzipSync } from 'node:zlib';
 import { filterModels, buildChain, estimateTokens, supportsParam, cleanImages, toUpstreamMessage } from './lib/models.mjs';
 import { DEFAULT_COOLDOWN_MS, cooldownUntil, isCooling } from './shared/cooling.js';
 import { compactMessages } from './lib/memory.mjs';
-import { TOOL_DEFINITIONS, runTool, parseTextToolCalls, postAsText } from './lib/tools.mjs';
+import { TOOL_DEFINITIONS, runTool, parseTextToolCalls, postAsText, localBuildTools } from './lib/tools.mjs';
 import {
   CROSS_CHAT_TOOL_NAMES,
   CROSS_CHAT_TURN_LIMIT,
@@ -1623,13 +1623,12 @@ async function handleChat(req, res) {
     // spend ~320s evaluating it, past the 300s fetch header ceiling.
     const planNames = provider.local ? LOCAL_PLAN_TOOL_NAMES : PLAN_TOOL_NAMES;
     tools = TOOL_DEFINITIONS.filter((tool) => planNames.has(tool.function.name));
-  } else if (settings.tools && toolsSupported && !provider.local) {
+  } else if (settings.tools && toolsSupported) {
     // A local model on CPU evaluates the whole prompt before its first token.
-    // The 57-tool schema is ~2000 tokens, which is ~280s of prompt evaluation
-    // on a cold 7B and pushed the turn past Node's 300s fetch-header ceiling.
-    // Local Build turns therefore answer without tools; Plan keeps its small
-    // read-only set below. Remote providers are unaffected.
-    tools = TOOL_DEFINITIONS;
+    // The full 57-tool schema is ~2000 tokens and pushed a cold 7B past Node's
+    // 300s fetch-header ceiling. Local Build turns get a compact inspect/edit/
+    // run core instead; remote providers keep the full list.
+    tools = provider.local ? localBuildTools() : TOOL_DEFINITIONS;
   }
   // Reading other chats is its own opt-in, in Plan and Build alike: without the
   // setting the tools are never advertised, so a model cannot learn they exist.

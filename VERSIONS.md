@@ -5,7 +5,7 @@ change. The running app reports its version in the header badge and at `GET /api
 
 | Version | Date | Summary |
 |---|---|---|
-| 2.38.33 | 2026-12-05 | A silent provider is given up on after 20 seconds instead of 120 without walking the fallback chain, a stream that goes quiet is cut after 30, a timeout test proves both aborts, and a stream that dies mid-answer says so instead of passing for a finished answer; the cloud Worker and page get the same waits and the same cut-off notice, the status log counts which wait fired so the limits can be tuned, a local model gets its own longer allowance, a cut-off answer keeps its notice after a reload, and the cloud Worker reports the same per-attempt waits and running totals on `/api/status` |
+| 2.38.33 | 2026-12-06 | A silent provider is given up on after 20 seconds instead of 120 without walking the fallback chain, a stream that goes quiet is cut after 30, a timeout test proves both aborts, and a stream that dies mid-answer says so instead of passing for a finished answer; the cloud Worker and page get the same waits and the same cut-off notice, the status log counts which wait fired so the limits can be tuned, a local model gets its own longer allowance, a local Build turn keeps tool calling with a compact 18-tool schema (1,326 prompt tokens instead of 2,050), a cut-off answer keeps its notice after a reload, and the cloud Worker reports the same per-attempt waits and running totals on `/api/status` |
 | 2.38.32 | 2026-12-04 | A rewritten git origin is refused, stale fallback notices clear when a chat changes, a torn config recovers from its backup, the cloud budget counts every deployment key and refuses an unconfirmed insert, provider cooldowns are honored exactly, and a release with no notes fails |
 | 2.38.31 | 2026-11-19 | A Node test drives topic detection and the picker against a stub document with injected dice and clock, and the picker rolls the contextual pool once per message instead of twice |
 | 2.38.30 | 2026-11-19 | A browser stage puts a 6k-character assistant reply over a debugging draft, so a tip that describes the draft cannot come from the reply |
@@ -283,7 +283,7 @@ change. The running app reports its version in the header badge and at `GET /api
 | 1.8.0 | 2026-11-03 | Survives a restart, recovers cut-off answers, refuses stale saves |
 | 1.7.0 | 2026-11-03 | 256 KB chat body cap, strict CSP, secret redaction |
 
-## 2.38.33 — 2026-12-05
+## 2.38.33 — 2026-12-06
 
 A provider that accepted the request and then said nothing cost the user 120
 seconds per model in the fallback chain: with two free models a silent upstream
@@ -379,11 +379,21 @@ seconds, not 5 minutes. The number is measured rather than guessed: a cold
 tokens/s, so loading the model (~20s) plus prompt evaluation (~280s) put the
 first token at ~300s and the turn was aborted under the 5-minute allowance;
 the same turn warm answered in ~60s. The prompt, not the wait, was the real
-problem: those 2050 tokens were almost entirely the 57 tool schemas. A local
-Build turn no longer advertises them, so prompt evaluation drops from ~280s to
-a few seconds. A cold `qwen2.5:7b` turn then measured **42 prompt tokens** and
-answered in ~57s, well inside the unchanged 5-minute local first-byte allowance,
-and a warm short turn answered in ~6s. Remote providers keep the full tool
+problem: those 2050 tokens were almost entirely the 57 tool schemas. A local Build turn could answer
+without them — 42 prompt tokens, ~57s cold — but then it could only talk about
+files, not read or edit them. Keeping tool calling needed a smaller schema: a
+local Build now advertises the 18-tool inspect/edit/run core (list, read,
+search and find files; write and patch; run commands and tests; git status and
+diff; preview check and link; project info; the two plan steps; time,
+arithmetic and URL fetch), with each description cut to one sentence and every
+parameter description removed. The menu is 5,667 characters, 17% of the full
+32,835, and a cold 7B turn measured **1,326 prompt tokens** instead of 2,050.
+The schema itself is roughly 350 tokens, not ~1,700; the rest is the app's
+system prompt and tool instruction. The 7B used it: `read_file hello.txt`
+returned the file and the model answered with the secret word, and the UI
+showed both the tool card and the answer. The 0.5B emitted a native call too,
+but asked for `secret_word` instead of `hello.txt`, so the protocol works at
+that size while argument accuracy does not. Remote providers keep the full tool
 list, and Plan keeps its read-only set for them; a local plan gets only
 `propose_plan` and `update_plan_step`, because the read-only schema is ~2300
 tokens and a cold 7B would spend ~320s on it — past the 300s fetch ceiling —
