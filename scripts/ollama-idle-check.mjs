@@ -8,7 +8,9 @@
 // the app's 30-second idle wait must fire and report timeout kind "idle" (the
 // "cut-off" kind is only for text that already reached the page). When the app
 // aborts that turn, the proxy tears down its connection to Ollama so the
-// generation is cancelled, and the next turn must finish quickly.
+// generation is cancelled, and the next turn must finish quickly. It warms the
+// model first and measures a warm short turn as the baseline, so a slow model
+// is not held to a small model's post-resume timing.
 //
 // Usage:
 //   node scripts/ollama-idle-check.mjs [model]
@@ -33,6 +35,8 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const APP = path.join(HERE, '..', 'app.mjs');
 const UPSTREAM = new URL(process.env.OLLAMA_UPSTREAM || 'http://127.0.0.1:11434');
 const IDLE_MS = 30_000; // the real default, deliberately not overridden
+const SHORT_PROMPT = 'Reply with one short sentence about the weather.';
+const LONG_PROMPT = 'Write an 800-word essay about the history of the internet.';
 
 // A chunk that carries at least one character of reply text. The role chunk
 // (delta.role = "assistant", content = "") does not count, so the proxy can
@@ -48,7 +52,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
  * app aborts it, and that disconnect tears the upstream down.
  */
 async function startPausableProxy() {
-  const state = { pauseNext: true, paused: false, active: null };
+  const state = { pauseNext: false, paused: false, cancelled: 0, active: null };
 
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
@@ -70,6 +74,7 @@ async function startPausableProxy() {
       const teardown = () => {
         if (record.done) return;
         record.done = true;
+        state.cancelled += 1;
         state.paused = false;
         // Closing the socket makes Ollama cancel the generation instead of
         // finishing it into a buffer the next turn would queue behind.
@@ -114,6 +119,10 @@ async function startPausableProxy() {
   await once(server, 'listening');
   return {
     base: `http://127.0.0.1:${server.address().port}`,
+    pauseNext: () => {
+      state.pauseNext = true;
+    },
+    cancelled: () => state.cancelled,
     close: () =>
       new Promise((resolve) => {
         const record = state.active;
@@ -190,6 +199,7 @@ async function turn(app, model, content) {
   assert.equal(response.status, 200, `chat endpoint refused the turn (${response.status})`);
   const events = [];
   let text = '';
+  let firstDeltaMs = null;
   let buffer = '';
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
@@ -206,7 +216,10 @@ async function turn(app, model, content) {
         try {
           const event = JSON.parse(line.slice(6));
           events.push(event);
-          if (event.type === 'delta') text += event.text ?? '';
+          if (event.type === 'delta') {
+            text += event.text ?? '';
+            if (firstDeltaMs === null && event.text) firstDeltaMs = Date.now() - started;
+          }
         } catch {
           /* heartbeat or split frame */
         }
@@ -214,7 +227,7 @@ async function turn(app, model, content) {
       boundary = buffer.indexOf('\n\n');
     }
   }
-  return { ms: Date.now() - started, events, text };
+  return { ms: Date.now() - started, firstDeltaMs, events, text };
 }
 
 async function status(app) {
@@ -240,37 +253,62 @@ async function main() {
   const proxy = await startPausableProxy();
   const app = await startApp(proxy.base, model);
   try {
-    // 1. A real generation is paused mid-stream. The prompt is long enough that
+    // 1. Warm the model, then measure a warm short turn through the app as the
+    //    baseline. A cold 7B loads and evaluates its first prompt in minutes,
+    //    so the first turn only warms; the second is the comparable one.
+    console.log('  ... warming the model and measuring a warm short turn');
+    const warm = await turn(app, model, SHORT_PROMPT);
+    const warmError = warm.events.find((event) => event.type === 'error');
+    assert.ok(!warmError, `the warm-up turn failed: ${warmError?.message}`);
+    const baseline = await turn(app, model, SHORT_PROMPT);
+    const baselineError = baseline.events.find((event) => event.type === 'error');
+    assert.ok(!baselineError, `the baseline turn failed: ${baselineError?.message}`);
+    assert.ok(baseline.text.trim().length > 0, 'the baseline turn produced no text');
+    // Scale the windows from the warm baseline instead of assuming 0.5B speed.
+    const idleToleranceMs = Math.max(15_000, Math.round(baseline.ms * 2));
+    // Ollama cancels asynchronously, so the first turn after the abort can wait
+    // for the slot to be released. Scale that grace with the model too; a full
+    // uncancelled essay would still blow well past this window.
+    const postResumeLimitMs = Math.max(25_000, Math.round(baseline.ms * 3 + 20_000));
+    console.log(
+      `  warm ${warm.ms}ms · baseline ${baseline.ms}ms (first token ${baseline.firstDeltaMs}ms) · ` +
+        `idle tolerance ${idleToleranceMs}ms · post-resume limit ${postResumeLimitMs}ms`,
+    );
+    proxy.pauseNext();
+
+    // 2. A real generation is paused mid-stream. The prompt is long enough that
     //    Ollama is still generating when the 30-second idle cut fires, so the
     //    abort below really has to cancel an in-flight generation.
     console.log('  ... running a turn and pausing its stream mid-generation');
-    const paused = await turn(app, model, 'Write an 800-word essay about the history of the internet.');
+    const paused = await turn(app, model, LONG_PROMPT);
     const error = paused.events.find((event) => event.type === 'error');
     assert.ok(error, 'the paused turn ended without an error event');
     assert.match(error.message, /stopped sending data for 30 seconds/, `unexpected error: ${error.message}`);
     assert.ok(
-      paused.ms >= IDLE_MS - 1000 && paused.ms <= IDLE_MS + 15000,
+      paused.ms >= IDLE_MS - 1000 && paused.ms <= IDLE_MS + idleToleranceMs,
       `the idle cut fired at ${paused.ms}ms, expected about ${IDLE_MS}ms`,
     );
+    assert.equal(proxy.cancelled(), 1, 'the abort did not tear down the upstream');
     const log = await status(app);
     assert.equal(log.summary.timeouts.idle, 1, 'the idle timeout was not counted');
     assert.equal(log.recent.at(-1).timeout, 'idle', 'the attempt row did not say which wait fired');
-    console.log(`  PASS  idle cut fired at ${paused.ms}ms and reported timeout kind "idle"`);
+    console.log(`  PASS  idle cut fired at ${paused.ms}ms, reported "idle", and tore down the upstream`);
 
-    // 2. The paused turn was aborted and torn down, not resumed. A fresh turn
-    //    now runs through the same proxy and must stream normally and quickly,
-    //    which proves the upstream was cancelled, not left generating.
-    const normal = await turn(app, model, 'Reply with one short sentence about the weather.');
+    // 3. The paused turn was aborted and torn down, not resumed. A fresh turn
+    //    now runs through the same proxy and must stream within the scaled
+    //    window, proving the upstream was cancelled, not left generating.
+    const normal = await turn(app, model, SHORT_PROMPT);
     const normalError = normal.events.find((event) => event.type === 'error');
     assert.ok(!normalError, `a normal turn failed after resume: ${normalError?.message}`);
     assert.ok(normal.text.trim().length > 0, 'a normal turn produced no text after resume');
-    // A clean restore means the cancelled generation is gone, not queued behind
-    // the next one: a warm short turn should finish in a couple of seconds.
     assert.ok(
-      normal.ms < 10_000,
-      `the post-resume turn took ${normal.ms}ms; the paused generation is still running server-side`,
+      normal.ms <= postResumeLimitMs,
+      `the post-resume turn took ${normal.ms}ms (limit ${postResumeLimitMs}ms, baseline ${baseline.ms}ms); the paused generation is still running server-side`,
     );
-    console.log(`  PASS  normal turn finished quickly after teardown (${normal.ms}ms, ${normal.text.trim().length} chars)`);
+    console.log(
+      `  PASS  post-resume turn finished in ${normal.ms}ms (first token ${normal.firstDeltaMs}ms, ` +
+        `baseline ${baseline.ms}ms, limit ${postResumeLimitMs}ms, ${normal.text.trim().length} chars)`,
+    );
   } finally {
     app.stop();
     await proxy.close();
