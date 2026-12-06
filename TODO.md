@@ -28,7 +28,7 @@ releases and commit log; this file tracks what is still open.
   in short windows. The browser gate also runs the tour at 390×844, 844×390 and 320×480.
 - **v2.38.33** is the release at this tag; **v2.38.10** was the last one published.
 - The cloud Worker keeps the desktop's session telemetry: `/api/status` reports which wait
-  ended each model attempt (`first-byte`, `idle`, `budget`, `cut-off`) plus running totals,
+  ended each model attempt (`first-byte`, `idle`, `cut-off`) plus running totals,
   per isolate and in memory only, next to the limits those counts are measured against.
 - The cloud Worker keeps chats in browser `localStorage`, workspace files in IndexedDB,
   and provider/GitHub keys in `sessionStorage`.

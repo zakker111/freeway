@@ -1403,7 +1403,7 @@ function stallGuard(outer, limits) {
 // Each wait names itself, so a silence reads as what happened rather than as
 // one generic network error. Null when nothing timed out, so the caller can
 // fall back to the error's own message.
-function stallMessage(kind, limits = { firstByteMs: FIRST_BYTE_MS, idleMs: STREAM_IDLE_MS }) {
+function stallMessage(kind, limits) {
   if (kind === 'first-byte') return `The provider did not answer within ${secs(limits.firstByteMs)} seconds.`;
   if (kind === 'idle') return `The provider stopped sending data for ${secs(limits.idleMs)} seconds.`;
   return null;
@@ -1412,7 +1412,7 @@ function stallMessage(kind, limits = { firstByteMs: FIRST_BYTE_MS, idleMs: STREA
 // A broken stream that already delivered text is not an empty failure: the
 // partial answer stays on screen, and the page says it was cut off rather
 // than presenting a fragment as a finished reply.
-function cutOffMessage(kind, limits = { idleMs: STREAM_IDLE_MS }) {
+function cutOffMessage(kind, limits) {
   return kind === 'idle'
     ? `The provider stopped responding mid-answer (${secs(limits.idleMs)} seconds of silence), so this reply is cut off.`
     : 'The provider stopped responding mid-answer, so this reply is cut off.';

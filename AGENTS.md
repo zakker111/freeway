@@ -130,7 +130,7 @@ generated, never edited by hand.
 | `lib/strip-esm.mjs` | one ESM-to-classic helper (`toClassic`) for the bundler, the preview sync and the pages test |
 | `test/cli.mjs` | flags, routes, CSP, body limits, thread conflicts |
 | `test/simulate.mjs` | mock OpenRouter upstream: fallback, tools, streaming |
-| `test/timeout.mjs` | first-byte, idle and turn-budget aborts against a stalling mock |
+| `test/timeout.mjs` | first-byte, idle and cut-off aborts against a stalling mock |
 | `VERSIONS.md` | changelog and version policy |
 | `TODO.md` | the plan, in steps |
 
