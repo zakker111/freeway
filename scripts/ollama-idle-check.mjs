@@ -41,46 +41,17 @@ const hasContent = (buffer) => /"content"\s*:\s*"[^"\\]/.test(buffer.toString('u
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** A proxy in front of Ollama whose response body can be frozen on demand. */
+/**
+ * A proxy in front of Ollama that freezes the first streamed chat response
+ * after its first chunk. `pauseNext` is spent on that turn, so the fresh turn
+ * after the idle cut streams normally. The paused turn is never resumed: the
+ * app aborts it, and that disconnect tears the upstream down.
+ */
 async function startPausableProxy() {
-  const state = {
-    paused: false,
-    autoPause: true,
-    forwarded: 0,
-    active: null,
-  };
+  const state = { pauseNext: true, paused: false, active: null };
 
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
-
-    if (url.pathname === '/__pause') {
-      state.paused = true;
-      res.end('paused');
-      return;
-    }
-    if (url.pathname === '/__resume') {
-      state.paused = false;
-      state.active?.upstreamRes.resume();
-      res.end('resumed');
-      return;
-    }
-    if (url.pathname === '/__autopause') {
-      state.autoPause = url.searchParams.get('on') === '1';
-      res.end(String(state.autoPause));
-      return;
-    }
-    if (url.pathname === '/__status') {
-      res.setHeader('content-type', 'application/json');
-      res.end(
-        JSON.stringify({
-          paused: state.paused,
-          autoPause: state.autoPause,
-          forwarded: state.forwarded,
-        }),
-      );
-      return;
-    }
-
     const target = new URL(url.pathname + url.search, UPSTREAM);
     const headers = { ...req.headers, host: target.host };
     // agent: false gives each turn its own connection, so destroying it really
@@ -99,35 +70,30 @@ async function startPausableProxy() {
       const teardown = () => {
         if (record.done) return;
         record.done = true;
-        // The app aborted this turn (idle cut). Destroying the response and the
-        // request closes the socket, so Ollama cancels the generation instead
-        // of finishing it into a buffer that the next turn would queue behind.
+        state.paused = false;
+        // Closing the socket makes Ollama cancel the generation instead of
+        // finishing it into a buffer the next turn would queue behind.
         upstreamRes.destroy();
         upstream.destroy();
         if (state.active === record) state.active = null;
       };
       res.on('close', teardown);
       upstreamRes.on('data', (chunk) => {
-        state.forwarded += 1;
-        if (state.autoPause && !state.paused) {
-          if (!hasContent(chunk)) {
-            // The role/keep-alive chunk: forward it so the stream has started,
-            // then stop reading. Pausing applies backpressure, so Ollama stops
-            // generating rather than racing ahead into a buffer.
-            res.write(chunk);
-            state.paused = true;
-            upstreamRes.pause();
-            return;
-          }
-          // A provider that put text in its very first chunk is frozen before
-          // that text is forwarded, so the reply is still empty.
+        if (state.pauseNext && !state.paused) {
+          state.pauseNext = false;
           state.paused = true;
+          // Stop reading: backpressure makes Ollama stop generating instead of
+          // racing ahead into a buffer. Forward only the role/keep-alive chunk,
+          // so no reply text reaches the app and the timeout is "idle", not
+          // "cut-off".
           upstreamRes.pause();
+          if (!hasContent(chunk)) res.write(chunk);
           return;
         }
         if (!state.paused) res.write(chunk);
       });
       upstreamRes.on('end', () => {
+        if (record.done) return;
         record.done = true;
         res.end();
         if (state.active === record) state.active = null;
@@ -146,30 +112,17 @@ async function startPausableProxy() {
 
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  const base = `http://127.0.0.1:${server.address().port}`;
   return {
-    base,
-    state,
-    resume: () => {
-      state.paused = false;
-      state.active?.upstreamRes.resume();
-    },
+    base: `http://127.0.0.1:${server.address().port}`,
     close: () =>
       new Promise((resolve) => {
         const record = state.active;
         if (record) {
-          try {
-            record.upstreamRes.destroy();
-          } catch {
-            /* already gone */
-          }
-          try {
-            record.upstream.destroy();
-          } catch {
-            /* already gone */
-          }
+          record.upstreamRes.destroy();
+          record.upstream.destroy();
           state.active = null;
         }
+        server.closeAllConnections?.();
         server.close(() => resolve());
       }),
   };
@@ -287,10 +240,11 @@ async function main() {
   const proxy = await startPausableProxy();
   const app = await startApp(proxy.base, model);
   try {
-    // 1. A real generation is paused mid-stream. The chunk count is capped by
-    //    the proxy, so the pause is deterministic rather than a race.
+    // 1. A real generation is paused mid-stream. The prompt is long enough that
+    //    Ollama is still generating when the 30-second idle cut fires, so the
+    //    abort below really has to cancel an in-flight generation.
     console.log('  ... running a turn and pausing its stream mid-generation');
-    const paused = await turn(app, model, 'Write a 200-word essay about the history of the internet.');
+    const paused = await turn(app, model, 'Write an 800-word essay about the history of the internet.');
     const error = paused.events.find((event) => event.type === 'error');
     assert.ok(error, 'the paused turn ended without an error event');
     assert.match(error.message, /stopped sending data for 30 seconds/, `unexpected error: ${error.message}`);
@@ -303,10 +257,9 @@ async function main() {
     assert.equal(log.recent.at(-1).timeout, 'idle', 'the attempt row did not say which wait fired');
     console.log(`  PASS  idle cut fired at ${paused.ms}ms and reported timeout kind "idle"`);
 
-    // 2. Restore normal behavior: stop pausing, resume the stream, and prove a
-    //    fresh turn streams to completion through the same path.
-    await fetch(`${proxy.base}/__autopause?on=0`);
-    proxy.resume();
+    // 2. The paused turn was aborted and torn down, not resumed. A fresh turn
+    //    now runs through the same proxy and must stream normally and quickly,
+    //    which proves the upstream was cancelled, not left generating.
     const normal = await turn(app, model, 'Reply with one short sentence about the weather.');
     const normalError = normal.events.find((event) => event.type === 'error');
     assert.ok(!normalError, `a normal turn failed after resume: ${normalError?.message}`);
