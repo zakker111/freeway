@@ -3,8 +3,6 @@
 // Binds to 127.0.0.1 only: the API key never leaves this process.
 
 import http from 'node:http';
-import https from 'node:https';
-import { Readable } from 'node:stream';
 import { isIP } from 'node:net';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -266,16 +264,14 @@ const CATALOG_TTL_MS = 60 * 60 * 1000;
 // never cut. OpenRouter documents SSE keep-alive comments while a model is
 // queued, so a slow first token is not silence there either.
 // A local model is the one legitimate silence: Ollama loads it from disk and
-// then evaluates the whole prompt before it writes response headers or the
-// first token, which on a cold 7B model over CPU takes about five minutes by
-// itself (a measured 2050-token prompt at ~7.4 tokens/s, plus ~20s to load).
-// Five minutes cut a real 7B turn off at exactly 300s, so the local first-byte
-// allowance is ten minutes. Node's fetch also aborts a request that waits 300s
-// for headers, so local turns do two things: a local Build turn no longer
-// advertises the ~2000-token tool schema (prompt evaluation drops to seconds),
-// and postLocal() sends the request over node:http, which has no such header
-// timeout, so this allowance is the real limit. The idle wait is not extended
-// with it: load plus prompt eval is the only wait that long.
+// evaluates the whole prompt before it writes response headers or the first
+// token. A cold 7B over CPU answers a short prompt in well under a minute, so
+// five minutes covers it while still catching a model that never starts. The
+// prompt matters more than the limit: a local Build turn no longer advertises
+// the 57-tool schema (see the tools block below), which had made prompt
+// evaluation alone ~280s and pushed the request into Node's 300s fetch-header
+// ceiling. With the schema gone that ceiling is never reached. The idle wait is
+// not extended: load is the only wait that needs minutes.
 // The env overrides exist so the timeout test can prove each abort in about a
 // second rather than minutes.
 const envMs = (name, fallback) => {
@@ -287,7 +283,7 @@ const STREAM_IDLE_MS = envMs('STREAM_IDLE_MS', 30_000);
 // Only the load is silent: once headers arrive, a local model streams like any
 // other, so the idle wait stays the hosted 30 seconds. A dead local turn that
 // sends headers and then stops is caught in 30 seconds, not minutes.
-const LOCAL_FIRST_BYTE_MS = envMs('LOCAL_FIRST_BYTE_MS', 10 * 60_000);
+const LOCAL_FIRST_BYTE_MS = envMs('LOCAL_FIRST_BYTE_MS', 5 * 60_000);
 const LOCAL_IDLE_MS = envMs('LOCAL_IDLE_MS', 30_000);
 const guardLimits = (provider) =>
   provider?.local
@@ -1480,81 +1476,6 @@ async function forwardStream(upstream, res, state, onProgress) {
   }
 }
 
-/**
- * POST a chat request to a local provider over node:http instead of fetch.
- *
- * Node's fetch (undici) aborts a request that waits 300 seconds for response
- * headers, and Ollama writes the headers only after it has loaded the model
- * and evaluated the whole prompt. A cold large model can easily take longer
- * than that, so the app-level first-byte allowance never got a chance to
- * apply. node:http has no such default, so the stall guard's own limits are
- * the only thing that ends a slow local load.
- *
- * The returned shape is the small slice of Response the chat path uses: ok,
- * status, headers, a web `body` for forwardStream, and text()/json() for an
- * error body. Aborting the guard's signal destroys the request and the body
- * with the guard's own reason, so a stall is still classified as
- * first-byte/idle rather than a generic network error.
- */
-function postLocal(url, headers, payload, signal) {
-  return new Promise((resolve, reject) => {
-    const body = JSON.stringify(payload);
-    const target = new URL(url);
-    const transport = target.protocol === 'https:' ? https : http;
-    let settled = false;
-    let responseStream = null;
-    const fail = (error) => {
-      if (settled) return;
-      settled = true;
-      reject(error);
-    };
-    const request = transport.request(
-      target,
-      {
-        method: 'POST',
-        headers: { ...headers, 'content-length': Buffer.byteLength(body) },
-      },
-      (response) => {
-        responseStream = response;
-        // forwardStream() reads through the web stream and turns a destroy into
-        // a rejected read(); keep the same event from also crashing the process.
-        response.on('error', () => {});
-        const web = Readable.toWeb(response);
-        settled = true;
-        resolve({
-          ok: response.statusCode >= 200 && response.statusCode < 300,
-          status: response.statusCode,
-          headers: response.headers,
-          body: web,
-          text: () =>
-            new Promise((done, failed) => {
-              let data = '';
-              response.setEncoding('utf8');
-              response.on('data', (chunk) => (data += chunk));
-              response.on('end', () => done(data));
-              response.on('error', failed);
-            }),
-          json: async function json() {
-            return JSON.parse(await this.text());
-          },
-        });
-      },
-    );
-    request.on('error', fail);
-    if (signal) {
-      const onAbort = () => {
-        const reason = signal.reason instanceof Error ? signal.reason : new Error('aborted');
-        if (responseStream) responseStream.destroy(reason);
-        request.destroy(reason);
-        fail(reason);
-      };
-      if (signal.aborted) onAbort();
-      else signal.addEventListener('abort', onAbort, { once: true });
-    }
-    request.end(body);
-  });
-}
-
 async function handleChat(req, res) {
   const body = await readJson(req, CHAT_BODY_LIMIT);
   const config = loadConfig();
@@ -1872,20 +1793,13 @@ async function handleChat(req, res) {
       : null,
   });
 
-  const post = (target, payload, signal) => {
-    const url = chatUrl(target.provider, process.env, config);
-    const headers = headersFor(target.provider, target.key);
-    // A local model may need minutes to load and evaluate before it writes
-    // headers; fetch's 300s header timeout would abort it first. node:http has
-    // no such default, so the first-byte guard above is the real limit.
-    if (target.provider.local) return postLocal(url, headers, payload, signal);
-    return fetch(url, {
+  const post = (target, payload, signal) =>
+    fetch(chatUrl(target.provider, process.env, config), {
       method: 'POST',
-      headers,
+      headers: headersFor(target.provider, target.key),
       body: JSON.stringify(payload),
       signal,
     });
-  };
 
   // A retry event only covers another model inside the selected provider.
   const announceStep = (to, from, failure, status) =>

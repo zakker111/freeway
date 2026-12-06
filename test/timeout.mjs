@@ -247,7 +247,7 @@ async function main() {
       assert.equal(log.summary.timeouts.total, 1);
       assert.equal(log.limits.timeouts.firstByteMs, 20_000, 'the status route hides the limit it counts against');
       assert.equal(log.limits.timeouts.idleMs, 30_000);
-      assert.equal(log.limits.timeouts.localFirstByteMs, 600_000, 'the local allowance is not published');
+      assert.equal(log.limits.timeouts.localFirstByteMs, 300_000, 'the local allowance is not published');
       assert.equal(log.limits.timeouts.localIdleMs, 30_000, 'the local idle allowance is not the hosted one');
       assert.equal(log.recent.at(-1).timeout, 'first-byte', 'the attempt row does not say which wait fired');
     } finally {
