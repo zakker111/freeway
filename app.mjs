@@ -263,9 +263,15 @@ const CATALOG_TTL_MS = 60 * 60 * 1000;
 // once a stream starts, every chunk resets the idle wait, so a long answer is
 // never cut. OpenRouter documents SSE keep-alive comments while a model is
 // queued, so a slow first token is not silence there either.
-// A local model is the one legitimate silence: Ollama loads it from disk before
-// the first token, which on a cold, large model can take minutes. The idle
-// wait is not extended with it: a load is the only wait that needs minutes.
+// A local model is the one legitimate silence: Ollama loads it from disk and
+// then evaluates the whole prompt before it writes response headers or the
+// first token, which on a cold 7B model over CPU takes about five minutes by
+// itself (a measured 2050-token prompt at ~7.4 tokens/s, plus ~20s to load).
+// Five minutes cut a real 7B turn off at exactly 300s, so the local first-byte
+// allowance is ten minutes. Note that Node's fetch also aborts a request that
+// waits 300s for headers, so this guard alone cannot rescue a cold 7B turn; it
+// needs the local prompt shrunk or a request path off Node's fetch. The idle
+// wait is not extended with it: load plus prompt eval is the only wait that long.
 // The env overrides exist so the timeout test can prove each abort in about a
 // second rather than minutes.
 const envMs = (name, fallback) => {
@@ -277,7 +283,7 @@ const STREAM_IDLE_MS = envMs('STREAM_IDLE_MS', 30_000);
 // Only the load is silent: once headers arrive, a local model streams like any
 // other, so the idle wait stays the hosted 30 seconds. A dead local turn that
 // sends headers and then stops is caught in 30 seconds, not minutes.
-const LOCAL_FIRST_BYTE_MS = envMs('LOCAL_FIRST_BYTE_MS', 5 * 60_000);
+const LOCAL_FIRST_BYTE_MS = envMs('LOCAL_FIRST_BYTE_MS', 10 * 60_000);
 const LOCAL_IDLE_MS = envMs('LOCAL_IDLE_MS', 30_000);
 const guardLimits = (provider) =>
   provider?.local

@@ -370,17 +370,30 @@ a round's attempts never needed to exist: the attempts are capped, and each one
 is already bounded by the two waits above, so the only thing it could do was end
 a chain with a limit the user never asked for. What the guards do not catch is
 the one silence that is legitimate — a local model. Ollama loads it from disk
-before the first token, which on a cold, large model takes minutes, so the local
-provider now gets `LOCAL_FIRST_BYTE_MS` (5 minutes) while the idle wait stays
-the hosted 30 seconds: a dead local turn that sends headers and then stops is
-caught in 30 seconds, not 7 minutes. That is a provider-level
-allowance, not a per-model guess: no provider publishes a per-model timeout, and
-OpenRouter's keep-alive comments mean a slow first token is not silence anyway.
-`test/timeout.mjs` gained two local cases: one that proves the 5-minute
-first-byte number is the one used, and one that proves a turn that sends headers
-and then dies is still caught at the hosted 30-second idle wait, so the total
-cannot be 7 minutes. `/api/status` publishes both allowances so a tuning pass
-can see them.
+and then evaluates the whole prompt before the first token, which on a cold 7B
+model over CPU takes minutes by itself, so the local provider now gets
+`LOCAL_FIRST_BYTE_MS` (10 minutes) while the idle wait stays the hosted 30
+seconds: a dead local turn that sends headers and then stops is caught in 30
+seconds, not 10 minutes. The number is measured rather than guessed: a cold
+`qwen2.5:7b` turn through the real app sent a 2050-token prompt at about 7.4
+tokens/s, so loading the model (~20s) plus prompt evaluation (~280s) put the
+first token at ~300s and the turn was aborted under the old 5-minute allowance;
+the same turn warm answered in ~60s. Ten minutes keeps roughly a 2× margin for a
+cold 7B CPU load. The measurement also exposed a second, lower ceiling: Ollama
+only writes the HTTP response headers after prompt evaluation finishes (probed
+directly: headers at 239.9s for a ~1050-token prompt), and Node's built-in fetch
+aborts a request that waits 300s for headers, so the app-level guard cannot
+alone rescue a cold 7B turn — it still ends at ~300s with `fetch failed`. The
+practical fixes are to shrink the local prompt (the 2050 tokens are almost all
+tool schemas; tools off cuts evaluation to a few seconds) or to move the local
+request off Node's fetch. That is a
+provider-level allowance, not a per-model guess: no provider publishes a
+per-model timeout, and OpenRouter's keep-alive comments mean a slow first token
+is not silence anyway. `test/timeout.mjs` gained two local cases: one that
+proves the 10-minute first-byte number is the one used, and one that proves a
+turn that sends headers and then dies is still caught at the hosted 30-second
+idle wait, so the total cannot be 10 minutes. `/api/status` publishes both
+allowances so a tuning pass can see them.
 
 The post-tool nudge — the follow-up request that asks for words after a model
 only called tools — was the one request with no signal at all, so a provider
