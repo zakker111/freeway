@@ -21,7 +21,7 @@ import {
   formatChatList,
   formatChatTranscript,
 } from './lib/chats.mjs';
-import { normalizePlan, PLAN_TOOL_NAMES } from './lib/plan.mjs';
+import { normalizePlan, PLAN_TOOL_NAMES, LOCAL_PLAN_TOOL_NAMES } from './lib/plan.mjs';
 import { resolveCheck } from './lib/project.mjs';
 import { withToolInstruction } from './lib/tool-prompt.mjs';
 import {
@@ -1618,8 +1618,11 @@ async function handleChat(req, res) {
   if (planMode) {
     // Planning cannot happen without these, so Plan mode keeps them even when
     // the general tool switch is off. Every one reads or describes; Build still
-    // honours the switch.
-    tools = TOOL_DEFINITIONS.filter((tool) => PLAN_TOOL_NAMES.has(tool.function.name));
+    // honours the switch. A local model gets only the two tools that write the
+    // plan card: the full read-only schema is ~2300 tokens, and a cold 7B would
+    // spend ~320s evaluating it, past the 300s fetch header ceiling.
+    const planNames = provider.local ? LOCAL_PLAN_TOOL_NAMES : PLAN_TOOL_NAMES;
+    tools = TOOL_DEFINITIONS.filter((tool) => planNames.has(tool.function.name));
   } else if (settings.tools && toolsSupported && !provider.local) {
     // A local model on CPU evaluates the whole prompt before its first token.
     // The 57-tool schema is ~2000 tokens, which is ~280s of prompt evaluation

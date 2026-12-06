@@ -383,8 +383,11 @@ problem: those 2050 tokens were almost entirely the 57 tool schemas. A local
 Build turn no longer advertises them, so prompt evaluation drops from ~280s to
 a few seconds. A cold `qwen2.5:7b` turn then measured **42 prompt tokens** and
 answered in ~57s, well inside the unchanged 5-minute local first-byte allowance,
-and a warm short turn answered in ~6s. Plan keeps its small read-only set and
-remote providers keep the full tool list. The 5-minute number is a
+and a warm short turn answered in ~6s. Remote providers keep the full tool
+list, and Plan keeps its read-only set for them; a local plan gets only
+`propose_plan` and `update_plan_step`, because the read-only schema is ~2300
+tokens and a cold 7B would spend ~320s on it — past the 300s fetch ceiling —
+before it could write the plan. The 5-minute number is a
 provider-level allowance, not a per-model guess: no provider publishes a
 per-model timeout, and OpenRouter's keep-alive comments mean a slow first token
 is not silence anyway. `test/timeout.mjs` keeps two local cases: one that
