@@ -285,6 +285,8 @@ const STREAM_IDLE_MS = envMs('STREAM_IDLE_MS', 30_000);
 // sends headers and then stops is caught in 30 seconds, not minutes.
 const LOCAL_FIRST_BYTE_MS = envMs('LOCAL_FIRST_BYTE_MS', 5 * 60_000);
 const LOCAL_IDLE_MS = envMs('LOCAL_IDLE_MS', 30_000);
+const LOCAL_CONTEXT_SLOT = 4096;
+const LOCAL_TOOL_RESULT_CHARS = 1500;
 const guardLimits = (provider) =>
   provider?.local
     ? { firstByteMs: LOCAL_FIRST_BYTE_MS, idleMs: LOCAL_IDLE_MS }
@@ -1523,8 +1525,13 @@ async function handleChat(req, res) {
     });
   }
   // Older turns become one system note before the request leaves this process;
-  // the saved thread and the page still hold the full history.
-  const memory = compactMessages(messages);
+  // the saved thread and the page still hold the full history. A local model
+  // has a 4096-token slot, so compact far earlier than the remote default and
+  // keep fewer turns verbatim; the compact tool schema and tool results also
+  // have to fit in the same slot.
+  const memory = provider.local
+    ? compactMessages(messages, { triggerTokens: 1200, keepMessages: 6, summaryChars: 900, lineChars: 120 })
+    : compactMessages(messages);
   messages = memory.messages;
   // Where to keep a partial answer if this connection dies mid-stream.
   const draftId =
@@ -1885,6 +1892,10 @@ async function handleChat(req, res) {
       }
       if (tools.length > 0) payload.tools = tools;
       if (typeof settings.temperature === 'number') payload.temperature = settings.temperature;
+      // Tell Ollama to size its context window to the slot we budget for, so a
+      // long prompt cannot silently overflow into a 2048 default or a larger
+      // (slower) allocation. Only meaningful for the local daemon.
+      if (provider.local) payload.options = { num_ctx: LOCAL_CONTEXT_SLOT };
 
       const attemptStarted = Date.now();
       let upstream;
@@ -2251,6 +2262,13 @@ async function handleChat(req, res) {
       } else if (name === 'update_plan_step' && outcome.ok) {
         sseSend(res, { type: 'plan_step', index: Number(input.index), status: String(input.status) });
       }
+      // Local budget: trim a huge tool result before it enters the next request.
+      // The tool card preview below still shows the first 300 chars.
+      if (provider.local && typeof outcome?.content === 'string' && outcome.content.length > LOCAL_TOOL_RESULT_CHARS) {
+        outcome.content =
+          outcome.content.slice(0, LOCAL_TOOL_RESULT_CHARS) +
+          `\n…(truncated to ${LOCAL_TOOL_RESULT_CHARS} chars for the local context budget)`;
+      }
       conversation.push({
         role: 'tool',
         tool_call_id: call.id || `call_${round}_${name}`,
@@ -2350,6 +2368,7 @@ async function handleChat(req, res) {
           // `usage` is an OpenRouter extension; Groq and Gemini reject it, which
           // made the post-tool answer silently disappear on those providers.
           ...(provider.id === 'openrouter' ? { usage: { include: true } } : {}),
+          ...(provider.local ? { options: { num_ctx: LOCAL_CONTEXT_SLOT } } : {}),
         },
         nudgeGuard.signal,
       );

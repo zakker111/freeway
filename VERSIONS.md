@@ -423,6 +423,19 @@ their own, and the branch redraw dropped the notice (and the attachment with
 it). The browser cut-off regressions reload the page and check the notice
 survived; the cloud one also branches the chat first.
 
+A local model is now given the 4,096-token slot it declares. The round request
+and the post-tool nudge both send `num_ctx`, earlier turns compact at 1,200
+tokens instead of the remote threshold, and a tool result longer than 1,500
+characters enters the next request truncated. Without that, the compact tool
+schema and a large file read could push a local Build turn past the window,
+where Ollama drops the oldest context instead of saying so.
+
+The Windows release job ran the unit tests for the first time since
+`lib/check-ci-cli.test.mjs` was added, and every case in it died before printing
+its report: `--import` was handed a raw path, which Node reads as a URL scheme
+on Windows. The mock is passed as a file URL now, and an empty report fails with
+the child's exit code and stderr instead of a bare JSON parse error.
+
 ## 2.38.32 — 2026-12-04
 
 A checkout could push somewhere other than the repository it names. The child

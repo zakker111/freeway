@@ -77,6 +77,11 @@ export const MANUAL = [
     claim: 'Z.AI GLM-4.7-Flash quota and no-card signup',
     how: 'the model is listed at zero price, but no public quota and no confirmed card-free signup exist',
   },
+  {
+    id: 'aionlabs-card',
+    claim: 'Aion Labs free API with no card',
+    how: 'the pricing page says no card, but the rate-limits page now requires verifying a payment card (never charged) to activate the free allowance',
+  },
 ];
 
 /**
