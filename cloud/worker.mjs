@@ -35,7 +35,7 @@ import {
   limitLines,
 } from '../lib/providers.mjs';
 
-const VERSION = '2.38.34-cloud';
+const VERSION = '2.38.35-cloud';
 const UPSTREAM = 'https://openrouter.ai/api/v1';
 const MAX_BODY_BYTES = 1_500_000;
 const MAX_MESSAGES = 60;

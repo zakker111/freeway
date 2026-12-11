@@ -1,6 +1,6 @@
 {
   "name": "freeway",
-  "version": "2.38.34",
+  "version": "2.38.35",
   "private": true,
   "repository": { "type": "git", "url": "https://github.com/zakker111/freeway.git" },
   "type": "module",

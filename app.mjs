@@ -239,7 +239,7 @@ const ALLOWED_HOSTS = new Set(
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 const BASE_URL = (process.env.OPENROUTER_BASE_URL || 'https://openrouter.ai/api/v1').replace(/\/+$/, '');
 const APP_TOKEN = randomBytes(16).toString('hex');
-const VERSION = '2.38.34';
+const VERSION = '2.38.35';
 const MAX_BODY_BYTES = 8_000_000;
 // Chat bodies end up at OpenRouter, so they get a much tighter ceiling than a
 // local backup import.
@@ -3399,9 +3399,12 @@ async function runDoctor() {
     const response = await fetch(`${BASE_URL}/models?output_modalities=text`, {
       signal: AbortSignal.timeout(15_000),
     });
-    mark(response.ok, 'OpenRouter reachable', `HTTP ${response.status}`);
+    // Reachability is information, not an install failure: a network outage or
+    // an OpenRouter incident must not make a healthy package look broken, and
+    // must not fail the Linux release job (which gates publish on --doctor).
+    lines.push(`  ${response.ok ? 'ok  ' : '--  '} OpenRouter reachable — HTTP ${response.status}`);
   } catch (error) {
-    mark(false, 'OpenRouter reachable', String(error?.message ?? error));
+    lines.push(`  --   OpenRouter reachable — ${String(error?.message ?? error)}`);
   }
 
   console.log(`Freeway ${VERSION} — self-check`);
