@@ -5,6 +5,7 @@ change. The running app reports its version in the header badge and at `GET /api
 
 | Version | Date | Summary |
 |---|---|---|
+| 2.38.34 | 2026-12-11 | The README now says the tag workflow builds the source ZIP, not `release.sh`; the release workflow also unpacks that ZIP on Linux and runs `bash start.sh --doctor`, so the Linux download is tested on every tag like the Windows one |
 | 2.38.33 | 2026-12-06 | A silent provider is given up on after 20 seconds instead of 120 without walking the fallback chain, a stream that goes quiet is cut after 30, a timeout test proves both aborts, and a stream that dies mid-answer says so instead of passing for a finished answer; the cloud Worker and page get the same waits and the same cut-off notice, the status log counts which wait fired so the limits can be tuned, a local model gets its own longer allowance, a local Build turn keeps tool calling with a compact 18-tool schema (1,326 prompt tokens instead of 2,050), a cut-off answer keeps its notice after a reload, and the cloud Worker reports the same per-attempt waits and running totals on `/api/status` |
 | 2.38.32 | 2026-12-04 | A rewritten git origin is refused, stale fallback notices clear when a chat changes, a torn config recovers from its backup, the cloud budget counts every deployment key and refuses an unconfirmed insert, provider cooldowns are honored exactly, and a release with no notes fails |
 | 2.38.31 | 2026-11-19 | A Node test drives topic detection and the picker against a stub document with injected dice and clock, and the picker rolls the contextual pool once per message instead of twice |
@@ -282,6 +283,18 @@ change. The running app reports its version in the header badge and at `GET /api
 | 1.8.1 | 2026-11-03 | Version badge in the header; `AGENTS.md`, `TODO.md`, `VERSIONS.md` |
 | 1.8.0 | 2026-11-03 | Survives a restart, recovers cut-off answers, refuses stale saves |
 | 1.7.0 | 2026-11-03 | 256 KB chat body cap, strict CSP, secret redaction |
+
+## 2.38.34 — 2026-12-11
+
+The README said the source ZIP is built by `release.sh`. The tag workflow
+(`.github/workflows/build-windows.yml`) builds it, not the local script, so the
+sentence now names the workflow.
+
+That workflow also gains a Linux job. It downloads the source ZIP artifact,
+unpacks it on Ubuntu, and runs `bash start.sh --doctor` inside the unpacked
+folder. The publish job waits for it, so a broken Linux package stops the
+release before anything is uploaded — the same gate the Windows client has
+always had.
 
 ## 2.38.33 — 2026-12-06
 

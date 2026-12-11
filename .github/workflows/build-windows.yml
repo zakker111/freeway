@@ -85,11 +85,40 @@ jobs:
           name: windows-client
           path: ${{ env.ZIP }}
 
+  linux:
+    name: Linux source package
+    needs: source
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22.23.5"
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: source-zip
+          path: assets
+
+      - name: Unpack the source ZIP and run the doctor check
+        # The Linux download is this ZIP plus start.sh. Unpack it the way a user
+        # would, then prove the launcher and the self-check work on Linux.
+        run: |
+          set -euo pipefail
+          cd assets
+          ls -l
+          zipfile="$(ls Freeway-*.zip)"
+          unzip -q "$zipfile" -d "$RUNNER_TEMP/freeway-unzipped"
+          ls "$RUNNER_TEMP/freeway-unzipped"
+          test -f "$RUNNER_TEMP/freeway-unzipped/freeway/start.sh"
+          cd "$RUNNER_TEMP/freeway-unzipped/freeway"
+          bash start.sh --doctor
+
   publish:
     name: Release
     # Both ZIPs must exist before hashing: SHA256SUMS that lists only one asset
     # makes verify-release.sh fail, so the manifest is written once, complete.
-    needs: [source, windows]
+    # The Linux package check gates the release too.
+    needs: [source, windows, linux]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     permissions:
